@@ -35,6 +35,9 @@ penalized.
 
 - **The lasso, ridge and elastic net**, with covariates standardized, analytic
   or frequency weights, and covariates left unpenalized (`unpenalized=`).
+- **The group lasso** (`groups="factors"`, or groups you name): each factor's
+  indicators enter or leave together, so a factor's selection does not depend
+  on its reference level. grpreg's group lasso and group elastic net.
 - **The penalty**: by K-fold cross-validation (lambda_min or lambda_1se), an
   information criterion (AIC, BIC, extended BIC, AICc), Belloni, Chen,
   Chernozhukov and Hansen's plug-in ("rigorous") penalty with heteroskedastic
@@ -46,7 +49,11 @@ penalized.
 - **Fixed effects in the cross-validation**: partialled out once from all the
   rows (the default), or estimated again on each fold's training rows
   (`cv_fixed_effects="refit"`, exact). With one fixed effect and folds of its
-  groups the default is already exact.
+  groups the default is already exact. On simulated panels the two choose the
+  same penalty or a neighboring one, with the same prediction error; the
+  default's cross-validated error is a less reliable estimate of out-of-sample
+  error when cells are small. See
+  [docs/fixed_effects_cv.md](docs/fixed_effects_cv.md).
 - **Post-double-selection** (Belloni, Chernozhukov and Hansen 2014): the
   effect of one or more treatments controlling for the controls a lasso
   selects for the outcome and for each treatment, with always-included

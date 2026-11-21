@@ -66,6 +66,8 @@ class PenalizedResult:
     n_levels : dict
     dropped : list of str
         Covariates with no variation left after the fixed effects.
+    groups : dict or None
+        With ``groups=``: each covariate's group (``{name: group}``).
     diagnostics : dict
     """
 
@@ -95,6 +97,7 @@ class PenalizedResult:
     weights_type: str = "aweights"
     cv_fixed_effects: str | None = None
     loadings: np.ndarray | None = None
+    groups: dict | None = None
     diagnostics: dict = field(default_factory=dict)
     _exprs: dict = field(default_factory=dict, repr=False)
     _cp: Any = field(default=None, repr=False)
@@ -153,7 +156,11 @@ class PenalizedResult:
             [float(b) for b in self.coef_path[i]]
         pen = ([] if self.fe_names else [False]) + \
             [nm not in self.unpenalized for nm in self.coefnames]
-        return pl.DataFrame({"term": terms, "estimate": est, "penalized": pen})
+        out = pl.DataFrame({"term": terms, "estimate": est, "penalized": pen})
+        if self.groups is not None:
+            out = out.with_columns(pl.Series("group", [
+                self.groups.get(t, t) for t in terms]))
+        return out
 
     def path(self) -> pl.DataFrame:
         """The whole path, long: ``lambda``, ``term``, ``estimate``."""
@@ -240,8 +247,13 @@ class PenalizedResult:
             obs += f"   {d}: {self.n_levels.get(d, 0):,}"
         lines.append(obs)
         sel = self.selected()
-        lines.append(f"selected: {len(sel)} of {len(self.coefnames)} covariates"
-                     + (f" ({len(self.unpenalized)} unpenalized)" if self.unpenalized else ""))
+        line = (f"selected: {len(sel)} of {len(self.coefnames)} covariates"
+                + (f" ({len(self.unpenalized)} unpenalized)" if self.unpenalized else ""))
+        if self.groups is not None:
+            groups = list(dict.fromkeys(self.groups.values()))
+            chosen = list(dict.fromkeys(self.groups[n] for n in sel))
+            line += f"; {len(chosen)} of {len(groups)} groups"
+        lines.append(line)
         if self.cv_mean is not None:
             cv = (f"CV ({self.n_folds} folds by {self.fold_by}): mean squared error "
                   f"{self.cv_mean[i]:.6g} (se {self.cv_se[i]:.3g})")

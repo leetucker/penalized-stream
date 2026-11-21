@@ -14,6 +14,10 @@ from ._solver import (
     augmented,
     enet_df,
     fit_path,
+    group_basis,
+    group_df,
+    group_fit_path,
+    group_lambda_max,
     lambda_grid,
     moments,
     sse,
@@ -73,8 +77,26 @@ def _criteria(rss, W, N, df, k, extra):
             "aicc": aicc}
 
 
+def path_function(groups):
+    """The path solver: the lasso/elastic net, or with `groups` (an integer
+    group id per covariate) the group lasso/elastic net."""
+    if groups is None:
+        return fit_path
+
+    def grouped(m, lambdas, l1_ratio, pf, tol):
+        return group_fit_path(m, lambdas, l1_ratio, pf, groups, tol)
+
+    return grouped
+
+
+def top_penalty(m, pf, l1_ratio, b0, groups):
+    if groups is None:
+        return lambda_grid(m, pf, l1_ratio, 1, None, b0)[0]
+    return group_lambda_max(group_basis(m, groups, pf), l1_ratio)
+
+
 def fit(design, *, l1_ratio, penalty, n_lambdas, lambda_min_ratio, standardize, tol,
-        n_threads=None, loadings=None, cv=True) -> Path:
+        n_threads=None, loadings=None, cv=True, groups=None) -> Path:
     t0 = time.perf_counter()
     cp = design.cp
     names = design.names
@@ -86,27 +108,34 @@ def fit(design, *, l1_ratio, penalty, n_lambdas, lambda_min_ratio, standardize, 
         warnings.warn(f"{len(dropped)} covariates have no variation left after the fixed "
                       f"effects and are dropped: {dropped}", stacklevel=3)
     b0 = unpenalized_start(m, pf)
+    solve = path_function(groups)
     if isinstance(penalty, (int, float)) and not isinstance(penalty, bool):
         if penalty < 0:
             raise ValueError("a penalty value must be nonnegative")
-        top = lambda_grid(m, pf, l1_ratio, 1, None, b0)[0]
+        top = top_penalty(m, pf, l1_ratio, b0, groups)
         if penalty >= top:
             lambdas = np.array([float(penalty)])
         else:   # warm starts down to the value
             lambdas = np.geomspace(top, max(float(penalty), top * 1e-12), 20)
             lambdas[-1] = float(penalty)
-    else:
+    elif groups is None:
         lambdas = lambda_grid(m, pf, l1_ratio, n_lambdas, lambda_min_ratio, b0)
+    else:
+        n_pen = int(np.sum((pf > 0) & m.usable))
+        ratio = lambda_min_ratio if lambda_min_ratio is not None else (
+            1e-4 if m.n > n_pen else 1e-2)
+        lambdas = top_penalty(m, pf, l1_ratio, b0, groups) * np.geomspace(1.0, ratio,
+                                                                        n_lambdas)
     K = cp.n_splits
     do_cv = cv and K > 1 and design.n_folds > 1
 
     def one(f):
         if f is None:
-            return fit_path(m, lambdas, l1_ratio, pf, tol)
+            return solve(m, lambdas, l1_ratio, pf, tol)
         others = [i for i in range(K) if i != f]
         mf = moments(cp.excluding(f), cp.sums[others].sum(axis=0),
                      cp.weight_sums[others].sum(), int(cp.counts[others].sum()), standardize)
-        beta, icpt, _ = fit_path(mf, lambdas, l1_ratio, pf, tol)
+        beta, icpt, _ = solve(mf, lambdas, l1_ratio, pf, tol)
         return sse(augmented(cp.gram[f], cp.sums[f], cp.weight_sums[f]), beta, icpt)
 
     jobs = [None] + (list(range(K)) if do_cv else [])
@@ -119,7 +148,11 @@ def fit(design, *, l1_ratio, penalty, n_lambdas, lambda_min_ratio, standardize, 
     M = augmented(cp.total(), cp.sums.sum(axis=0), cp.weight_sums.sum())
     rss = sse(M, beta, icpt_shifted)
     scaled = beta * m.scale
-    df = np.array([enet_df(m, scaled[i], lam, l1_ratio, pf) for i, lam in enumerate(lambdas)])
+    if groups is None:
+        df = np.array([enet_df(m, scaled[i], lam, l1_ratio, pf)
+                       for i, lam in enumerate(lambdas)])
+    else:
+        df = group_df(m, beta, lambdas, l1_ratio, pf, groups)
     N = cp.n_obs if design.weights_type != "fweights" else float(cp.weight_sums.sum())
     extra = cp.k_fe + (0 if design.fe else 1)
     crit = _criteria(rss, m.W, N, df, k, extra)

@@ -65,3 +65,14 @@ fixed effects' degrees of freedom:
     BIC  = N log(RSS / W) + log(N) df
     EBIC = BIC + 2 xi df log(p),   xi = 1 - log(N) / (2 log(p)), kept within [0, 1]
     AICc = N log(RSS / W) + 2 df N / (N - df - 1)
+
+## The group lasso
+
+With `groups=`, each group's covariates are standardized and orthonormalized
+(their covariance in the sample is the identity), and the penalty is
+
+    penalty * sum_g sqrt(K_g) (l1_ratio ||b_g|| + (1 - l1_ratio)/2 ||b_g||^2)
+
+on the orthonormalized coefficients, K_g the group's rank: grpreg's `grLasso`
+with `lambda = penalty` and `alpha = l1_ratio`. grpreg's degrees of freedom
+(less one, for its intercept) are this package's `df`.

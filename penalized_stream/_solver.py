@@ -235,3 +235,193 @@ def sse(M, beta, intercept):
     V[:, 1] = 1.0
     V[:, 2:] = -beta
     return np.einsum("lp,pq,lq->l", V, M, V)
+
+
+# ---------------------------------------------------------------------------
+# The group lasso: each group's covariates orthonormalized, then block
+# coordinate descent (grpreg's group lasso, Breheny and Huang 2015)
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class GroupBasis:
+    """Each group's columns orthonormalized: b_scaled = T @ b_tilde, and in
+    the new coordinates each group's block of the covariance is the identity."""
+
+    T: np.ndarray           # (k, r)
+    C: np.ndarray           # (r, r) T' C T
+    c: np.ndarray           # (r,)   T' c
+    starts: np.ndarray      # (G + 1,) each group's columns in the new coordinates
+    weights: np.ndarray     # (G,) sqrt(rank) for a penalized group, 0 unpenalized
+    rank: np.ndarray        # (G,)
+
+
+def group_basis(m: Moments, ids, pf, tol=1e-10) -> GroupBasis:
+    """Orthonormal bases of the groups' columns, from the covariance: the
+    eigenvectors of each group's block scaled by its eigenvalues to the -1/2,
+    dropping directions with no variance (grpreg drops singular values below
+    1e-10). The fit is invariant to rotations within a group, so this gives
+    grpreg's solution."""
+    k = len(ids)
+    cols, starts, weights, ranks = [], [0], [], []
+    for g in range(int(ids.max()) + 1 if k else 0):
+        J = np.flatnonzero((ids == g) & m.usable)
+        if not len(J):
+            continue
+        vals, vecs = np.linalg.eigh(m.C[np.ix_(J, J)])
+        keep = vals > tol * max(vals.max(), 1e-300)
+        Tg = vecs[:, keep] / np.sqrt(vals[keep])
+        cols.append((J, Tg))
+        starts.append(starts[-1] + Tg.shape[1])
+        ranks.append(Tg.shape[1])
+        weights.append(np.sqrt(Tg.shape[1]) * float(pf[J[0]]))
+    r = starts[-1]
+    T = np.zeros((k, r))
+    for (J, Tg), s in zip(cols, starts[:-1], strict=True):
+        T[np.ix_(J, np.arange(s, s + Tg.shape[1]))] = Tg
+    return GroupBasis(T=T, C=np.ascontiguousarray(T.T @ m.C @ T), c=T.T @ m.c,
+                      starts=np.array(starts, dtype=np.int64),
+                      weights=np.array(weights, dtype=float),
+                      rank=np.array(ranks, dtype=np.int64))
+
+
+@nb.njit(cache=True, nogil=True)
+def _group_update(gi, s, e, b, g, C, w, l1, l2):
+    nz = 0.0
+    for j in range(s, e):
+        z = g[j] + b[j]
+        nz += z * z
+    nz = np.sqrt(nz)
+    if w == 0.0:
+        shrink = 1.0
+    elif nz > l1 * w:
+        shrink = (1.0 - l1 * w / nz) / (1.0 + l2 * w)
+    else:
+        shrink = 0.0
+    change = 0.0
+    for j in range(s, e):
+        new = shrink * (g[j] + b[j])
+        d = new - b[j]
+        if d != 0.0:
+            b[j] = new
+            change += d * d
+            row = C[j]
+            for i in range(g.shape[0]):
+                g[i] -= d * row[i]
+    return change
+
+
+@nb.njit(cache=True, nogil=True)
+def group_path(C, c, b0, starts, weights, lambdas, l1_ratio, tol, max_sweeps):
+    """The group-lasso path by block coordinate descent, in orthonormalized
+    coordinates (each group's block of C is the identity); glmnet's active-set
+    strategy, by group. A group's penalty is lam * w_g * (l1_ratio ||b_g|| +
+    (1 - l1_ratio)/2 ||b_g||^2), w_g = sqrt(its rank): grpreg's, whose ridge part
+    is weighted by the group too. Convergence: every group's squared change
+    below `tol`."""
+    r = C.shape[0]
+    G = starts.shape[0] - 1
+    L = lambdas.shape[0]
+    B = np.zeros((L, r))
+    b = b0.copy()
+    g = c.copy()
+    for j in range(r):
+        if b[j] != 0.0:
+            for i in range(r):
+                g[i] -= b[j] * C[j, i]
+    is_active = np.zeros(G, dtype=np.bool_)
+    active = np.empty(G, dtype=np.int64)
+    n_active = 0
+    for gi in range(G):
+        if weights[gi] == 0.0:
+            is_active[gi] = True
+            active[n_active] = gi
+            n_active += 1
+    sweeps = 0
+    for li in range(L):
+        l1 = lambdas[li] * l1_ratio
+        l2 = lambdas[li] * (1.0 - l1_ratio)
+        while sweeps < max_sweeps:
+            dmax = 0.0
+            for gi in range(G):
+                d = _group_update(gi, starts[gi], starts[gi + 1], b, g, C, weights[gi], l1,
+                                  0.0 if weights[gi] == 0.0 else l2)
+                if d > 0.0:
+                    if d > dmax:
+                        dmax = d
+                    if not is_active[gi]:
+                        is_active[gi] = True
+                        active[n_active] = gi
+                        n_active += 1
+            sweeps += 1
+            if dmax < tol:
+                break
+            while sweeps < max_sweeps:
+                dmax = 0.0
+                for a in range(n_active):
+                    gi = active[a]
+                    d = _group_update(gi, starts[gi], starts[gi + 1], b, g, C, weights[gi],
+                                      l1, 0.0 if weights[gi] == 0.0 else l2)
+                    if d > dmax:
+                        dmax = d
+                sweeps += 1
+                if dmax < tol:
+                    break
+        B[li] = b
+    return B, sweeps
+
+
+def _group_start(gb: GroupBasis):
+    """Least squares on the unpenalized groups, in the new coordinates."""
+    b = np.zeros(gb.C.shape[0])
+    u = np.concatenate([np.arange(gb.starts[i], gb.starts[i + 1])
+                        for i in np.flatnonzero(gb.weights == 0)] or [np.zeros(0, int)])
+    u = u.astype(np.int64)
+    if len(u):
+        b[u] = np.linalg.lstsq(gb.C[np.ix_(u, u)], gb.c[u], rcond=None)[0]
+    return b
+
+
+def group_lambda_max(gb: GroupBasis, l1_ratio):
+    g = gb.c - gb.C @ _group_start(gb)
+    top = 0.0
+    for i in np.flatnonzero(gb.weights > 0):
+        s, e = gb.starts[i], gb.starts[i + 1]
+        top = max(top, float(np.linalg.norm(g[s:e])) / gb.weights[i])
+    return top / max(l1_ratio, 1e-3) if top > 0 else 1.0
+
+
+def group_fit_path(m: Moments, lambdas, l1_ratio, pf, ids, tol=1e-7, max_sweeps=1_000_000):
+    """The group-lasso (or group elastic-net) path: (L, k) coefficients on the
+    covariates' own scale, (L,) intercepts, sweeps."""
+    gb = group_basis(m, ids, pf)
+    Bt, sweeps = group_path(gb.C, gb.c, _group_start(gb), gb.starts, gb.weights,
+                            np.asarray(lambdas, float), float(l1_ratio),
+                            tol * max(m.var_y, 1e-300), max_sweeps)
+    beta = (Bt @ gb.T.T) / m.scale
+    intercept = m.mean[0] - beta @ m.mean[1:]
+    return beta, intercept, sweeps
+
+
+def group_df(m: Moments, beta, lambdas, l1_ratio, pf, ids):
+    """Degrees of freedom along a group path (Breheny and Huang's estimate, as
+    grpreg reports it): for each group, its rank times ||b_g|| / ||z_g||, z_g
+    the group's unpenalized update at the solution; an unpenalized group
+    counts its rank."""
+    gb = group_basis(m, ids, pf)
+    # back to the orthonormal coordinates: T is a basis of each group's columns
+    Tpinv = np.linalg.pinv(gb.T)
+    out = np.zeros(len(lambdas))
+    for li in range(len(lambdas)):
+        bt = Tpinv @ (beta[li] * m.scale)
+        g = gb.c - gb.C @ bt
+        total = 0.0
+        for i in range(len(gb.weights)):
+            s, e = gb.starts[i], gb.starts[i + 1]
+            nb_ = np.linalg.norm(bt[s:e])
+            if gb.weights[i] == 0:
+                total += gb.rank[i]
+            elif nb_ > 0:
+                total += gb.rank[i] * nb_ / np.linalg.norm(g[s:e] + bt[s:e])
+        out[li] = total
+    return out

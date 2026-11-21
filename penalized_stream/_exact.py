@@ -32,9 +32,9 @@ from hdfe_stream.core.crossprod import cross_products
 from hdfe_stream.core.utils import as_lazy
 
 from ._design import PASSTHROUGH, _fe_columns
-from ._fit import penalty_factors
+from ._fit import path_function, penalty_factors
 from ._folds import FOLD, with_folds
-from ._solver import fit_path, moments, sse
+from ._solver import moments, sse
 
 _W = "__ps_w"
 
@@ -52,7 +52,7 @@ def _heldout_matrix(path):
     return M
 
 
-def refit_cv(design, path, *, l1_ratio, standardize, tol, options):
+def refit_cv(design, path, *, l1_ratio, standardize, tol, options, groups=None):
     """Fill `path`'s cross-validation by refitting the fixed effects per fold."""
     opts = {k: v for k, v in (options or {}).items() if k in PASSTHROUGH and k != "stream"}
     opts.setdefault("verbose", False)
@@ -78,7 +78,7 @@ def refit_cv(design, path, *, l1_ratio, standardize, tol, options):
                                  weights_type=design.weights_type, **opts)
             m = moments(cpf.total(), cpf.sums.sum(axis=0), cpf.weight_sums.sum(),
                         int(cpf.counts.sum()), standardize)
-            beta, icpt, _ = fit_path(m, path.lambdas, l1_ratio, pf, tol)
+            beta, icpt, _ = path_function(groups)(m, path.lambdas, l1_ratio, pf, tol)
             # the training rows' fixed effects, for every variable at once
             est = StreamingHDFE(y=[variables[0]], x=None, fe=fe, weights=design.weights,
                                 weights_type=design.weights_type, keep_intermediates=True,
