@@ -21,3 +21,6 @@ The first release.
   regression result.
 - **`PenalizedResult`**: `summary()`, `tidy()`, `coef()`, `selected()`, `path()`,
   `cv()`, `plot_path()`, `plot_cv()`, `predict()` and `sample()`.
+- **`etable`**: a table of penalized fits, their selected coefficients side by side
+  with the fixed effects, the penalty, how it was chosen, the number selected, the
+  cross-validated error and N; as Great Tables, a DataFrame, Markdown, HTML or LaTeX.

@@ -55,6 +55,11 @@ penalized.
 - **Results**: `summary()`, `tidy()`, `coef()`, `selected()`, the whole path
   (`path()`, `cv()`), `plot_path()`, `plot_cv()`, lazy `predict()`, and
   `sample()` (which rows were used, and why the others were not).
+- **Tables**: `etable()` puts fits side by side (or one fit at lambda_min and
+  lambda_1se), with the selected coefficients, the fixed effects, the penalty
+  and how it was chosen, as a Great Tables table, a DataFrame, Markdown, HTML
+  or LaTeX. Penalized coefficients have no standard errors, so the table has
+  none; `double_selection_stream`'s results go in `hdfe_stream.etable`.
 
 ## When to use this, and when not to
 

@@ -36,6 +36,7 @@ dependencies = [
     "scipy>=1.13",
     "numba>=0.60",
     "pyarrow>=16.0",
+    "great-tables>=1.0",        # etable
 ]
 
 [project.urls]
