@@ -2,8 +2,10 @@
 
 Lasso, ridge and elastic net for data that do not fit in memory, with any
 number of absorbed fixed effects, cross-validated from one pass over the data,
-and post-double-selection inference (`lasso_stream`, `ridge_stream`,
-`elastic_net_stream`, `double_selection_stream`).
+and inference after selection: post-double-selection, double machine learning,
+the debiased lasso and stability selection (`lasso_stream`, `ridge_stream`,
+`elastic_net_stream`, `double_selection_stream`, `double_ml_stream`,
+`debiased_lasso_stream`, `stability_selection_stream`).
 
 ```python
 from penalized_stream import lasso_stream, double_selection_stream
@@ -58,7 +60,20 @@ penalized.
   effect of one or more treatments controlling for the controls a lasso
   selects for the outcome and for each treatment, with always-included
   controls, and robust or clustered standard errors. The result is an
-  hdfe-stream regression, so it reports and exports (`etable`) like one.
+  hdfe-stream regression, so it reports and exports (`etable`) like one; so do
+  the double machine learning and debiased lasso results.
+- **Double machine learning** for the partially linear model (Chernozhukov et
+  al. 2018): one or more treatments, lasso or elastic-net nuisances cross-fitted
+  from the folds' cross-products (cross-validated within each fold's training
+  rows, or the plug-in penalty), repeated cross-fitting, and robust or clustered
+  standard errors. DoubleML's estimates and standard errors.
+- **The debiased lasso** (van de Geer, Buhlmann, Ritov and Dezeure 2014):
+  confidence intervals for any or all of a lasso's coefficients, with iid,
+  robust or clustered standard errors; hdi's `lasso.proj` formulas.
+- **Stability selection** with complementary pairs (Meinshausen and Buhlmann
+  2010; Shah and Samworth 2013): each covariate's (or group's) selection
+  probability over 100 half-samples, the stable set and the bound on false
+  selections, as R's stabs computes them, from one pass.
 - **Results**: `summary()`, `tidy()`, `coef()`, `selected()`, the whole path
   (`path()`, `cv()`), `plot_path()`, `plot_cv()`, lazy `predict()`, and
   `sample()` (which rows were used, and why the others were not).
@@ -116,7 +131,9 @@ NumPy, SciPy and numba. Plots need matplotlib (`pip install penalized-stream[plo
 
 The tests compare with glmnet (lasso paths and cross-validation curves with
 weights, penalty factors and fixed effects), scikit-learn (the elastic net and
-ridge), hdm (`rlasso` and `rlassoEffect`) and direct computations (the
-information criteria, the exact cross-validation with several fixed effects).
+ridge), grpreg (the group lasso), hdm (`rlasso` and `rlassoEffect`), DoubleML
+(the partially linear model), hdi (`lasso.proj`), stabs (`stabsel`) and direct
+computations (the information criteria, the exact cross-validation with
+several fixed effects).
 The R comparisons need an R environment with glmnet and hdm; see
 `tests/conftest.py`.

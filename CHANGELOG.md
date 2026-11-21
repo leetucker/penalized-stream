@@ -26,6 +26,18 @@ The first release.
   Chernozhukov and Hansen 2014) for one or more treatments, with always-included
   controls and robust or clustered standard errors, returning an hdfe-stream
   regression result.
+- **`double_ml_stream`**: double/debiased machine learning for the partially linear
+  model (Chernozhukov et al. 2018), with lasso or elastic-net nuisances cross-fitted
+  from the folds' cross-products, one or more treatments, repeated cross-fitting, and
+  robust or clustered standard errors from one more pass; DoubleML's estimates and
+  standard errors.
+- **`debiased_lasso_stream`**: the debiased lasso (van de Geer, Buhlmann, Ritov and
+  Dezeure 2014), confidence intervals for a lasso's coefficients with iid, robust or
+  clustered standard errors; hdi's `lasso.proj` formulas, with each nodewise lasso's
+  penalty chosen by cross-validation.
+- **`stability_selection_stream`**: stability selection with complementary pairs
+  (Meinshausen and Buhlmann 2010; Shah and Samworth 2013), with stabs' selection rule
+  and bounds on the expected number of false selections, for covariates or groups.
 - **`PenalizedResult`**: `summary()`, `tidy()`, `coef()`, `selected()`, `path()`,
   `cv()`, `plot_path()`, `plot_cv()`, `predict()` and `sample()`.
 - **`etable`**: a table of penalized fits, their selected coefficients side by side
