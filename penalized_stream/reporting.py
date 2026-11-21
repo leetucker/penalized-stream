@@ -97,13 +97,15 @@ def table_frame(models, *, which=None, keep=None, drop=None, labels=None,
         rows.append({"section": "stats", "term": label,
                      **dict(zip(names, values, strict=True))})
 
-    stat("Method", [fit.method + (f" ({fit.l1_ratio:g})" if fit.method == "Elastic net"
-                                  else "") for fit, _ in cols])
+    stat("Method", [fit.method + (f" ({fit.l1_ratio:g})"
+                                  if fit.method.startswith("Elastic net") else "")
+                    for fit, _ in cols])
     stat("Penalty", [f"{float(fit.lambdas[fit._index(w)]):.4g}" for fit, w in cols])
     stat("Chosen by", [_rule(fit, w) for fit, w in cols])
     stat("Selected", [f"{len(fit.selected(w))} of {len(fit.coefnames)}" for fit, w in cols])
     if any(fit.cv_mean is not None for fit, _ in cols):
-        stat("CV mean squared error",
+        measures = {fit.cv_measure for fit, _ in cols if fit.cv_mean is not None}
+        stat("CV " + (measures.pop() if len(measures) == 1 else "error"),
              [f"{float(fit.cv_mean[fit._index(w)]):.4g}" if fit.cv_mean is not None else ""
               for fit, w in cols])
     stat("Observations", [f"{fit.n_obs:,}" for fit, _ in cols])

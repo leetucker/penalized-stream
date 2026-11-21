@@ -76,3 +76,28 @@ With `groups=`, each group's covariates are standardized and orthonormalized
 on the orthonormalized coefficients, K_g the group's rank: grpreg's `grLasso`
 with `lambda = penalty` and `alpha = l1_ratio`. grpreg's degrees of freedom
 (less one, for its intercept) are this package's `df`.
+
+## The penalized logit
+
+`lasso_logit_stream` and `elastic_net_logit_stream` minimize
+
+    -(1/W) sum_i w_i loglik_i + penalty * sum_j (l1_ratio |b_j| + (1 - l1_ratio)/2 b_j^2)
+
+over standardized covariates: glmnet's `family = "binomial"` objective, so
+`penalty` is glmnet's `lambda` and `l1_ratio` its `alpha`. scikit-learn's
+`LogisticRegression` uses `C = 1 / (n * penalty)` with the unscaled
+covariates. With a fixed effect, the result equals glmnet's with the
+fixed effect's indicators unpenalized and no intercept. Pass glmnet
+`lambda * k / (k + G)`, because glmnet rescales penalty factors to sum to the
+number of columns.
+
+The cross-validated error is the held-out mean binomial deviance (glmnet's
+`type.measure = "deviance"`). The information criteria use the deviance
+where the linear fits use N log(RSS / W), and count the intercept or the G
+group effects among the parameters.
+
+The plug-in penalty is hdm's `rlassologit`: hdm's `lambda0 = c/2 sqrt(n)
+qnorm(1 - gamma / (2p))` is `penalty = lambda0 / (2n)` here, with c = 1.1
+and gamma = 0.1 / log n. hdm's own default is c = 0.5 when `post = FALSE`.
+Selected coefficients are the lasso's; refit them with `logit_stream` for
+post-lasso estimates.

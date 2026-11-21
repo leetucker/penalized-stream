@@ -102,6 +102,9 @@ class PenalizedResult:
     _exprs: dict = field(default_factory=dict, repr=False)
     _cp: Any = field(default=None, repr=False)
 
+    #: what the cross-validated error measures
+    cv_measure = "mean squared error"
+
     # ------------------------------------------------------------ choices
     @property
     def method(self) -> str:
@@ -236,7 +239,7 @@ class PenalizedResult:
         i = self.index
         lines = [f"### {self.formula}"]
         head = f"{self.method}"
-        if self.method == "Elastic net":
+        if self.method.startswith("Elastic net"):
             head += f" (l1_ratio {self.l1_ratio:g})"
         rule = {"lambda_min": "cross-validation, lambda_min",
                 "lambda_1se": "cross-validation, lambda_1se",
@@ -255,7 +258,7 @@ class PenalizedResult:
             line += f"; {len(chosen)} of {len(groups)} groups"
         lines.append(line)
         if self.cv_mean is not None:
-            cv = (f"CV ({self.n_folds} folds by {self.fold_by}): mean squared error "
+            cv = (f"CV ({self.n_folds} folds by {self.fold_by}): {self.cv_measure} "
                   f"{self.cv_mean[i]:.6g} (se {self.cv_se[i]:.3g})")
             cv += f"   lambda_min: {self.lambda_min:.6g}   lambda_1se: {self.lambda_1se:.6g}"
             lines.append(cv)
@@ -297,7 +300,7 @@ class PenalizedResult:
         return ax
 
     def plot_cv(self, ax=None, log=True):
-        """The cross-validated mean squared error along the path, with one
+        """The cross-validated error along the path, with one
         standard error either side, and lambda_min and lambda_1se marked."""
         if self.cv_mean is None:
             raise ValueError("there is no cross-validation to plot (n_folds=None)")
@@ -311,6 +314,6 @@ class PenalizedResult:
         for w in ("lambda_min", "lambda_1se"):
             ax.axvline(x[self._index(w)], color="0.4", linestyle="--", linewidth=1)
         ax.set_xlabel("log(penalty)" if log else "penalty")
-        ax.set_ylabel("cross-validated mean squared error")
+        ax.set_ylabel(f"cross-validated {self.cv_measure}")
         ax.invert_xaxis()
         return ax

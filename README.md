@@ -5,7 +5,9 @@ number of absorbed fixed effects, cross-validated from one pass over the data,
 and inference after selection: post-double-selection, double machine learning,
 the debiased lasso and stability selection (`lasso_stream`, `ridge_stream`,
 `elastic_net_stream`, `double_selection_stream`, `double_ml_stream`,
-`debiased_lasso_stream`, `stability_selection_stream`).
+`debiased_lasso_stream`, `stability_selection_stream`); and the penalized
+logit, with post-double-selection for a binary outcome (`lasso_logit_stream`,
+`elastic_net_logit_stream`, `double_selection_logit_stream`).
 
 ```python
 from penalized_stream import lasso_stream, double_selection_stream
@@ -74,6 +76,19 @@ penalized.
   2010; Shah and Samworth 2013): each covariate's (or group's) selection
   probability over 100 half-samples, the stable set and the bound on false
   selections, as R's stabs computes them, from one pass.
+- **The penalized logit** (`lasso_logit_stream`, `elastic_net_logit_stream`):
+  a binary outcome, with no absorbed fixed effect or one, cross-validated on
+  the held-out deviance, by an information criterion, or with the plug-in
+  penalty of Belloni, Chernozhukov and Wei (hdm's `rlassologit`). Each Newton
+  step is one read of the data, shared by every cross-validation model: about
+  two reads per penalty, so a path of 100 penalties reads the data about 200
+  times (from logit-stream's compact copy of it, not the source). glmnet's
+  coefficients and cross-validation curves.
+- **Post-double-selection for a binary outcome**
+  (`double_selection_logit_stream`; Belloni, Chernozhukov and Wei 2016): a
+  lasso logit of the outcome, a lasso of each treatment weighted by the
+  logit's variance, and a final logit (logit-stream's) with robust or
+  clustered standard errors.
 - **Results**: `summary()`, `tidy()`, `coef()`, `selected()`, the whole path
   (`path()`, `cv()`), `plot_path()`, `plot_cv()`, lazy `predict()`, and
   `sample()` (which rows were used, and why the others were not).
@@ -103,8 +118,11 @@ cross-validated lasso was several to many times faster than scikit-learn's
 - **More covariates than rows**, or more than about 20,000 covariates: the
   cross-products grow with the square of the width, and a solver that works on
   the rows (glmnet, scikit-learn, skglm) is the right tool.
-- **Penalized logit and Poisson regression**: not yet available; use glmnet,
-  glum or scikit-learn.
+- **A penalized logit with several fixed effects, or a penalized Poisson
+  regression**: not yet available; use glmnet, glum or scikit-learn.
+- **The penalized logit on data that fit in memory, when speed matters
+  most**: it reads the data a couple of times per penalty, where glmnet
+  works on the rows in memory.
 - **Machine learning beyond linear models** (forests, boosting, neural nets).
 
 ## Conventions
@@ -124,14 +142,17 @@ lassopack's.
 pip install penalized-stream
 ```
 
-Python 3.10 or later. It installs hdfe-stream (0.12.0 or later), Polars,
+Python 3.10 or later. It installs hdfe-stream (0.12.0 or later),
+logit-stream (0.6.0 or later), Polars,
 NumPy, SciPy and numba. Plots need matplotlib (`pip install penalized-stream[plot]`).
 
 ## Testing
 
 The tests compare with glmnet (lasso paths and cross-validation curves with
-weights, penalty factors and fixed effects), scikit-learn (the elastic net and
-ridge), grpreg (the group lasso), hdm (`rlasso` and `rlassoEffect`), DoubleML
+weights, penalty factors and fixed effects; the binomial lasso and elastic
+net, with a fixed effect as dummies), scikit-learn (the elastic net and
+ridge), grpreg (the group lasso), hdm (`rlasso`, `rlassoEffect`, `rlassologit`, and
+its pieces for the logit's double selection), DoubleML
 (the partially linear model), hdi (`lasso.proj`), stabs (`stabsel`) and direct
 computations (the information criteria, the exact cross-validation with
 several fixed effects).
