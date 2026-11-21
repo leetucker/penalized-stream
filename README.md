@@ -1,0 +1,110 @@
+# penalized-stream
+
+Lasso, ridge and elastic net for data that do not fit in memory, with any
+number of absorbed fixed effects, cross-validated from one pass over the data,
+and post-double-selection inference (`lasso_stream`, `ridge_stream`,
+`elastic_net_stream`, `double_selection_stream`).
+
+```python
+from penalized_stream import lasso_stream, double_selection_stream
+
+fit = lasso_stream(
+    "log_earn ~ age + tenure + i(occupation) + i(industry) | worker_id + year",
+    "data/*.parquet",              # a Parquet path or glob, never fully loaded
+    workdir="scratch",             # where intermediates go: disk, not memory
+)
+fit.summary()                      # the selected covariates at lambda_min
+fit.plot_cv()
+
+effect = double_selection_stream(
+    "log_earn ~ union | worker_id + year",
+    "data/*.parquet",
+    controls="age + tenure + i(occupation) + i(industry) + i(state)",
+    vcov={"CRV1": "worker_id"},
+)
+effect.summary()                   # the union effect, with clustered standard errors
+```
+
+Formulas follow [pyfixest](https://github.com/py-econometrics/pyfixest)
+syntax and are compiled by [hdfe-stream](https://github.com/leetucker/hdfe-stream),
+so coefficient names and coding match pyfixest's. The fixed effects after `|`
+are partialled out as hdfe-stream's regressions partial them out, and are never
+penalized.
+
+## Features
+
+- **The lasso, ridge and elastic net**, with covariates standardized, analytic
+  or frequency weights, and covariates left unpenalized (`unpenalized=`).
+- **The penalty**: by K-fold cross-validation (lambda_min or lambda_1se), an
+  information criterion (AIC, BIC, extended BIC, AICc), Belloni, Chen,
+  Chernozhukov and Hansen's plug-in ("rigorous") penalty with heteroskedastic
+  or cluster-robust loadings, or a given value.
+- **Cross-validation from one pass.** The pass keeps each fold's
+  cross-products apart, so the whole path and every fold's held-out error
+  come from K small matrices. Folds are made of rows, or of a column's groups;
+  by default, of the groups of the largest fixed effect.
+- **Fixed effects in the cross-validation**: partialled out once from all the
+  rows (the default), or estimated again on each fold's training rows
+  (`cv_fixed_effects="refit"`, exact). With one fixed effect and folds of its
+  groups the default is already exact.
+- **Post-double-selection** (Belloni, Chernozhukov and Hansen 2014): the
+  effect of one or more treatments controlling for the controls a lasso
+  selects for the outcome and for each treatment, with always-included
+  controls, and robust or clustered standard errors. The result is an
+  hdfe-stream regression, so it reports and exports (`etable`) like one.
+- **Results**: `summary()`, `tidy()`, `coef()`, `selected()`, the whole path
+  (`path()`, `cv()`), `plot_path()`, `plot_cv()`, lazy `predict()`, and
+  `sample()` (which rows were used, and why the others were not).
+
+## When to use this, and when not to
+
+**Use it when the data are larger than memory, or when there are fixed effects
+with many levels.** The design is never built in memory: memory grows with the
+square of the number of covariates (times the number of folds), not with the
+number of rows. In-memory libraries hold the whole design, often several
+copies of it.
+
+**It is also fast when the data do fit.** The penalty path and the
+cross-validation never touch the rows again after the pass: a path of 100
+penalties over 5 folds takes a fraction of a second, whatever the number of
+rows. On simulated data with 1 to 5 million rows and 50 to 500 covariates the
+cross-validated lasso was several to many times faster than scikit-learn's
+`LassoCV` and R's `cv.glmnet`, and selected the same covariates.
+
+**Use something else for:**
+
+- **More covariates than rows**, or more than about 20,000 covariates: the
+  cross-products grow with the square of the width, and a solver that works on
+  the rows (glmnet, scikit-learn, skglm) is the right tool.
+- **Penalized logit and Poisson regression**: not yet available; use glmnet,
+  glum or scikit-learn.
+- **Machine learning beyond linear models** (forests, boosting, neural nets).
+
+## Conventions
+
+The penalty is on the scale of scikit-learn's `Lasso` and `ElasticNet`:
+
+    1/(2W) sum_i w_i (y_i - b0 - x_i'b)^2 + penalty * sum_j (l1_ratio |b_j| + (1 - l1_ratio)/2 b_j^2)
+
+over standardized covariates, W the sum of the weights. For the lasso this is
+also glmnet's lambda. [docs/conventions.md](docs/conventions.md) converts
+between this package's penalty and glmnet's, scikit-learn's, hdm's and
+lassopack's.
+
+## Install
+
+```bash
+pip install penalized-stream
+```
+
+Python 3.10 or later. It installs hdfe-stream (0.12.0 or later), Polars,
+NumPy, SciPy and numba. Plots need matplotlib (`pip install penalized-stream[plot]`).
+
+## Testing
+
+The tests compare with glmnet (lasso paths and cross-validation curves with
+weights, penalty factors and fixed effects), scikit-learn (the elastic net and
+ridge), hdm (`rlasso` and `rlassoEffect`) and direct computations (the
+information criteria, the exact cross-validation with several fixed effects).
+The R comparisons need an R environment with glmnet and hdm; see
+`tests/conftest.py`.

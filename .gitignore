@@ -1,0 +1,33 @@
+__pycache__/
+*.py[cod]
+*.nbc
+*.nbi
+*.egg-info/
+build/
+dist/
+.venv/
+.pytest_cache/
+.ruff_cache/
+docs/_build/
+examples/output/
+*.bak
+# the sibling packages do not track it either
+uv.lock
+
+# simulated data and scratch space
+prototype/data/
+benchmarks/data/
+benchmarks/work/
+
+# run logs carry the paths and state of the machine they ran on
+*.log
+*.stdout
+*.stderr
+prototype/results.jsonl
+
+# working notes for the sessions that build the package, kept locally
+REVIEW_LIST.md
+prototype/RESULTS.md
+
+# local configuration of R for the comparisons (see r_config.example.toml)
+r_config.toml

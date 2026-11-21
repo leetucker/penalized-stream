@@ -1,0 +1,67 @@
+# Penalties in other packages
+
+Packages that fit the same lasso write its objective differently, so the same
+fit has a different penalty value in each. This page converts them.
+
+This package minimizes, over covariates standardized to unit variance (with
+`standardize=True`, the default; the coefficients are reported on the
+covariates' own scale):
+
+    1/(2W) sum_i w_i (y_i - b0 - x_i'b)^2
+        + penalty * sum_j pf_j (l1_ratio |b_j| + (1 - l1_ratio)/2 b_j^2)
+
+where W is the sum of the weights (the number of rows without weights) and
+pf_j is 0 for an unpenalized covariate and 1 otherwise.
+
+## The lasso (`l1_ratio=1`)
+
+| Package | Its penalty | This package's `penalty` |
+|---|---|---|
+| glmnet (`alpha = 1`) | `lambda` | `lambda` |
+| glmnet with `penalty.factor` | `lambda` | `lambda * sum(pf) / p` (glmnet rescales the factors to sum to the number of covariates p) |
+| scikit-learn `Lasso` | `alpha` | `alpha` (on standardized covariates; scikit-learn does not standardize) |
+| hdm `rlasso` | `lambda_j = lambda0 * ups_j` (objective RSS + sum lambda_j abs(b_j), centered covariates) | `lambda0 / (2n)`, with penalty factors `ups_j / sd_j` |
+| Stata lassopack `lasso2` | `lambda` (objective RSS / n + lambda / n * sum abs(b_j)) | `lambda / (2n)` |
+
+## The elastic net and ridge
+
+scikit-learn's `ElasticNet(alpha, l1_ratio)` is this package's
+`elastic_net_stream(penalty=alpha, l1_ratio=l1_ratio)` on standardized
+covariates.
+
+glmnet scales the outcome to unit variance before it fits and scales the
+coefficients back afterwards, which changes its elastic net's L2 part. A
+glmnet fit with `lambda` and `alpha` and an outcome whose standard deviation
+(dividing by n) is s is this package's fit with
+
+    penalty  = lambda * (alpha + (1 - alpha) / s)
+    l1_ratio = alpha / (alpha + (1 - alpha) / s)
+
+When s is 1 the two are the same. The same holds for glmnet's ridge (`alpha = 0`).
+
+scikit-learn's `Ridge(alpha)` minimizes sum_i w_i (y_i - x_i'b)^2 + alpha |b|^2;
+it is this package's `ridge_stream(penalty=alpha / W)` on standardized covariates.
+
+## The plug-in penalty
+
+`penalty="rigorous"` computes hdm's `rlasso` penalty: `lambda0 = 2 c sqrt(n)
+qnorm(1 - gamma / (2p))` with `c = 1.1` and `gamma = 0.1 / log(n)`, and
+heteroskedastic loadings `ups_j = sqrt(mean(x_j^2 e^2))` iterated from
+residuals as hdm iterates them. With `cluster=`, the loadings are
+`sqrt(sum_g (sum_{i in g} x_ij e_i)^2 / n)` (Belloni, Chernozhukov, Hansen and
+Kozbur 2016). The selected covariates are hdm's; the coefficients reported
+are the lasso's at that penalty, while hdm's `rlasso` reports least squares on
+the selected covariates (its `post = TRUE`).
+
+## Information criteria
+
+With RSS the weighted sum of squared residuals, N the number of rows (the sum
+of the weights for frequency weights), and df the degrees of freedom (the
+number of nonzero coefficients for the lasso; Zou, Hastie and Tibshirani's
+trace for the elastic net and ridge) plus one for the intercept, or plus the
+fixed effects' degrees of freedom:
+
+    AIC  = N log(RSS / W) + 2 df
+    BIC  = N log(RSS / W) + log(N) df
+    EBIC = BIC + 2 xi df log(p),   xi = 1 - log(N) / (2 log(p)), kept within [0, 1]
+    AICc = N log(RSS / W) + 2 df N / (N - df - 1)

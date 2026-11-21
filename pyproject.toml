@@ -1,0 +1,94 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "penalized-stream"
+version = "0.1.0.dev0"
+description = "Lasso, ridge and elastic net with absorbed fixed effects on data larger than memory, with cross-validation from one pass and post-double-selection inference"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE.md"]
+authors = [{ name = "Lee Tucker" }]
+keywords = ["econometrics", "lasso", "ridge", "elastic net", "post-double-selection",
+            "high-dimensional fixed effects", "cross-validation", "out-of-core"]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Scientific/Engineering",
+    "Typing :: Typed",
+]
+requires-python = ">=3.10"
+dependencies = [
+    # formula compilation, the fixed-effect partialling and the result base classes
+    # (hdfe_stream.core's stable names); 0.12.0: core.crossprod
+    "hdfe-stream[formula]>=0.12.0",
+    "stream-limits>=0.3.0",
+    "polars>=1.37,!=1.41.*",    # 1.41 panics in streaming joins of wide frames
+    "numpy>=2.0",
+    "scipy>=1.13",
+    "numba>=0.60",
+    "pyarrow>=16.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/leetucker/penalized-stream"
+Source = "https://github.com/leetucker/penalized-stream"
+Issues = "https://github.com/leetucker/penalized-stream/issues"
+Documentation = "https://leetucker.github.io/penalized-stream/"
+Changelog = "https://github.com/leetucker/penalized-stream/blob/main/CHANGELOG.md"
+
+[project.optional-dependencies]
+benchmark = [
+    "stream-limits[launcher]>=0.3.0",
+    "matplotlib>=3.7",
+    "psutil>=5.9",
+    "scikit-learn>=1.5",
+    "glum>=3.0",
+]
+docs = [
+    "sphinx>=8.0",
+    "myst-parser>=4.0",
+    "furo>=2024.8.6",
+    "sphinx-copybutton>=0.5",
+    "sphinx-design>=0.6",
+]
+# plot_path and plot_cv
+plot = ["matplotlib>=3.7"]
+test = [
+    "pytest>=7.0",
+    "scikit-learn>=1.5",
+]
+
+[tool.setuptools.packages.find]
+include = ["penalized_stream*"]
+
+[tool.setuptools.package-data]
+penalized_stream = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+filterwarnings = [
+    # pyfixest's formula code, not this package's
+    "ignore::DeprecationWarning:pyfixest.*",
+    "ignore:The inplace keyword:DeprecationWarning",
+    "ignore:.*inplace.*:FutureWarning",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.format]
+exclude = ["*.md"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["E501"]
