@@ -2,10 +2,11 @@
 
 Lasso, ridge and elastic net for data that do not fit in memory, with any
 number of absorbed fixed effects, cross-validated from one pass over the data,
-and inference after selection: post-double-selection, double machine learning,
-the debiased lasso and stability selection (`lasso_stream`, `ridge_stream`,
-`elastic_net_stream`, `double_selection_stream`, `double_ml_stream`,
-`debiased_lasso_stream`, `stability_selection_stream`); and the penalized
+and inference after selection: post-double-selection (with instruments, too),
+double machine learning, the debiased lasso and stability selection
+(`lasso_stream`, `ridge_stream`, `elastic_net_stream`, `double_selection_stream`,
+`double_selection_iv_stream`, `double_ml_stream`, `debiased_lasso_stream`,
+`stability_selection_stream`); and the penalized
 logit, with post-double-selection for a binary outcome (`lasso_logit_stream`,
 `elastic_net_logit_stream`, `double_selection_logit_stream`).
 
@@ -61,9 +62,20 @@ penalized.
 - **Post-double-selection** (Belloni, Chernozhukov and Hansen 2014): the
   effect of one or more treatments controlling for the controls a lasso
   selects for the outcome and for each treatment, with always-included
-  controls, and robust or clustered standard errors. The result is an
-  hdfe-stream regression, so it reports and exports (`etable`) like one; so do
-  the double machine learning and debiased lasso results.
+  controls, and robust or clustered standard errors. With `groups=`, each
+  factor among the controls is selected or left out as a block. The result is
+  an hdfe-stream regression, so it reports and exports (`etable`) like one; so
+  do the double machine learning and debiased lasso results.
+- **Post-double-selection with instruments** (`double_selection_iv_stream`;
+  Chernozhukov, Hansen and Spindler 2015): one endogenous treatment
+  (`"y ~ 1 + [d ~ z1 + z2] | fe"`), with the controls selected for the
+  outcome, the treatment and each instrument, then 2SLS on their union, with
+  hdfe-stream's first stage and robust or clustered standard errors. With many
+  instruments, `select_instruments=True` selects them by a lasso of the
+  treatment on the instruments and the controls. The selections are those of
+  hdm's `rlassoIVselectX` and `rlassoIV`, and `method="partialling_out"` gives
+  hdm's estimate (2SLS on each variable's residual from its own selected
+  controls) in place of 2SLS on the union.
 - **Double machine learning** for the partially linear model (Chernozhukov et
   al. 2018): one or more treatments, lasso or elastic-net nuisances cross-fitted
   from the folds' cross-products (cross-validated within each fold's training
@@ -118,8 +130,11 @@ cross-validated lasso was several to many times faster than scikit-learn's
 - **More covariates than rows**, or more than about 20,000 covariates: the
   cross-products grow with the square of the width, and a solver that works on
   the rows (glmnet, scikit-learn, skglm) is the right tool.
-- **A penalized logit with several fixed effects, or a penalized Poisson
-  regression**: not yet available; use glmnet, glum or scikit-learn.
+- **A penalized logit with several fixed effects, a penalized probit, or a
+  penalized Poisson regression**: not yet available; use glmnet, glum or
+  scikit-learn.
+- **Inference that stays valid with weak instruments** (the sup-score test):
+  not available; `double_selection_iv_stream` reports the first-stage F.
 - **The penalized logit on data that fit in memory, when speed matters
   most**: it reads the data a couple of times per penalty, where glmnet
   works on the rows in memory.

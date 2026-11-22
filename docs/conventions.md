@@ -53,6 +53,28 @@ Kozbur 2016). The selected covariates are hdm's; the coefficients reported
 are the lasso's at that penalty, while hdm's `rlasso` reports least squares on
 the selected covariates (its `post = TRUE`).
 
+## Post-double-selection with instruments
+
+`double_selection_iv_stream` makes hdm's selections: `rlassoIVselectX`'s
+(lassos of the outcome, the treatment and each instrument on the controls) or,
+with `select_instruments=True`, `rlassoIV`'s (a lasso of the treatment on the
+instruments and the controls, and a lasso of its post-lasso fit on the
+controls, with the lassos of the outcome and the treatment).
+
+Its default estimate (`method="union"`) is 2SLS with the union of the
+selected controls, as Stata's `ivlasso` reports under "PDS".
+`method="partialling_out"` gives hdm's estimate (`ivlasso`'s "CHS"): the
+outcome, the treatment and each instrument less its post-lasso fit on its own
+selected controls, then 2SLS on those residuals. With `select_instruments=True`,
+the single instrument is the first-stage fit less its post-lasso fit on the
+controls selected for it, the treatment's residual subtracts that same fit,
+and the lasso of the treatment on the controls is not run, as in `rlassoIV`.
+The coefficient is hdm's. The standard errors differ from hdm's only by the
+small-sample factor: hdfe-stream's divide by N − K, with K the intercept (or
+the fixed effects) and the treatment, while hdm's homoscedastic SE divides by
+N − 1 and its robust SE is HC0. Both estimates are valid after selection;
+they differ in finite samples.
+
 ## Information criteria
 
 With RSS the weighted sum of squared residuals, N the number of rows (the sum

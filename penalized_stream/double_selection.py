@@ -24,18 +24,34 @@ import polars as pl
 from hdfe_stream import StreamingHDFE
 from hdfe_stream.core.results_base import vcov_key
 
-from . import _design, _fit
+from . import _design, _fit, _groups
 from ._folds import FOLD
 
 
 class _Subset:
-    """The cross-products of a subset of the variables (index into the parent)."""
+    """The cross-products of a subset of the variables (index into the parent).
 
-    def __init__(self, cp, idx):
+    With `target`, ``(name, a, expr)``, the first variable is instead the
+    linear combination ``a`` of all the parent's variables (a fitted value,
+    say): its cross-products come from the parent's, and the saved rows get
+    the column `name`, computed by `expr` from the stored columns.
+    """
+
+    def __init__(self, cp, idx, target=None):
         self._cp, self._idx = cp, np.asarray(idx)
         ix = np.ix_(self._idx, self._idx)
         self.gram = cp.gram[(slice(None), *ix)]
         self.sums = cp.sums[:, self._idx]
+        self._target = target
+        if target is not None:
+            a = np.asarray(target[1], dtype=float)
+            ga = cp.gram @ a                                   # (S, p)
+            self.gram = self.gram.copy()
+            self.sums = self.sums.copy()
+            self.gram[:, 0, 1:] = ga[:, self._idx[1:]]
+            self.gram[:, 1:, 0] = ga[:, self._idx[1:]]
+            self.gram[:, 0, 0] = ga @ a
+            self.sums[:, 0] = cp.sums @ a
         self.weight_sums, self.counts = cp.weight_sums, cp.counts
         self.n_obs, self.k_fe, self.n_levels = cp.n_obs, cp.k_fe, cp.n_levels
         self.weight_column, self.diagnostics = cp.weight_column, cp.diagnostics
@@ -52,7 +68,10 @@ class _Subset:
         return np.sum(keep, axis=0)
 
     def rows(self):
-        return self._cp.rows()
+        rows = self._cp.rows()
+        if self._target is not None:
+            rows = rows.with_columns(self._target[2].alias(self._target[0]))
+        return rows
 
 
 @dataclass
@@ -91,6 +110,75 @@ class DoubleSelection:
         return "\n".join(lines)
 
 
+def _group_ids(names, groups, unpen):
+    """`groups` restricted to `names` (one lasso's covariates), as ids."""
+    if groups is None:
+        return None
+    if isinstance(groups, dict):
+        groups = {lab: [m for m in ([v] if isinstance(v, str) else v) if m in names]
+                  for lab, v in groups.items()}
+        groups = {lab: v for lab, v in groups.items() if v}
+    return _groups.assign(names, groups, unpen)[1]
+
+
+def _check_groups(groups, penalty, names, what="a control"):
+    if groups is None:
+        return
+    if penalty == "rigorous":
+        raise ValueError("groups= is not available with penalty='rigorous' (the plug-in "
+                         "penalty is for the lasso); choose the penalty by cross-validation "
+                         "('cv', 'cv_1se'), a criterion or a value")
+    if isinstance(groups, dict):
+        for lab, v in groups.items():
+            for m in [v] if isinstance(v, str) else v:
+                if m not in names:
+                    raise ValueError(f"groups: {m!r} (in {lab!r}) is not {what}")
+    elif groups != "factors":
+        raise ValueError("groups must be None, 'factors' or a dict of group -> names")
+
+
+def _select(design, target, names, unpen, *, penalty, standardize, tol, cluster,
+            rigorous_options, groups, weights_type, derived=None):
+    """One lasso of `target` on `names` from the design's cross-products:
+    (the selected penalized names, the penalty used, the coefficients).
+    `derived`, ``(a, expr)``: the target is that linear combination of the
+    design's variables instead of a column."""
+    order = [design.depvar, *design.names]
+    pos = {nm: i for i, nm in enumerate(order)}
+    idx = [0 if derived is not None else pos[target]] + [pos[c] for c in names]
+    sub_cp = _Subset(design.cp, idx, None if derived is None else (target, *derived))
+    shift = design.shift[idx].copy()
+    if derived is not None:
+        shift[0] = float(design.shift @ derived[0])
+    sub = _SubDesign(depvar=target, names=list(names), unpenalized=list(unpen),
+                     fe=design.fe, n_folds=design.n_folds, cp=sub_cp, shift=shift,
+                     weights_type=weights_type)
+    gids = _group_ids(names, groups, unpen)
+    if penalty == "rigorous":
+        from ._rigorous import rigorous_penalty
+        lam, loadings, _ = rigorous_penalty(sub, cluster=cluster, standardize=standardize,
+                                            tol=tol, **(rigorous_options or {}))
+        path = _fit.fit(sub, l1_ratio=1.0, penalty=lam, n_lambdas=100,
+                        lambda_min_ratio=None, standardize=standardize, tol=tol,
+                        loadings=loadings, cv=False)
+        i = len(path.lambdas) - 1
+    else:
+        path = _fit.fit(sub, l1_ratio=1.0, penalty=penalty, n_lambdas=100,
+                        lambda_min_ratio=None, standardize=standardize, tol=tol,
+                        cv=penalty in _fit.CV_RULES, groups=gids)
+        i, _ = _fit.choose(path, penalty)
+    coef = path.coef[i]
+    selected = [c for c, b in zip(names, coef, strict=True) if b != 0.0 and c not in unpen]
+    return selected, float(path.lambdas[i]), coef
+
+
+def _final_sample(cp):
+    sample = cp.sample(check=False).filter(pl.col("in_sample")).drop(
+        ["in_sample", "dropped_because", cp.row_id, FOLD], strict=False)
+    cp.cleanup()
+    return sample
+
+
 def _cluster_columns(vcov, cluster):
     if cluster is not None:
         return [c.strip() for c in cluster.split("^")]
@@ -109,7 +197,8 @@ def double_selection_stream(fml: str, data: Any, *, controls: str, unpenalized=N
                             weights_type: str = "aweights", n_folds: int = 5,
                             fold_by: str | None = None, seed: int = 0,
                             standardize: bool = True, tol: float = 1e-7,
-                            rigorous_options: dict | None = None, **options):
+                            rigorous_options: dict | None = None, groups=None,
+                            **options):
     """Post-double-selection: the effect of the treatments in `fml`,
     controlling for the controls a lasso selects.
 
@@ -138,6 +227,10 @@ def double_selection_stream(fml: str, data: Any, *, controls: str, unpenalized=N
         As for `lasso_stream` (the folds are used only by ``penalty="cv"``).
     rigorous_options : dict, optional
         As for `lasso_stream`.
+    groups : "factors" or dict, optional
+        Group lassos in place of the lassos: each factor of `controls`
+        (``"factors"``), or each named group of controls, is selected or left
+        out as a block, as in `lasso_stream`. Not with ``penalty="rigorous"``.
     **options
         hdfe-stream's options, for the pass and the final regression.
 
@@ -157,6 +250,7 @@ def double_selection_stream(fml: str, data: Any, *, controls: str, unpenalized=N
     clash = [c for c in cnames if c in treat]
     if clash:
         raise ValueError(f"{clash} are both treatments and controls")
+    _check_groups(groups, penalty, cnames)
     names = list(treat) + list(cnames)
     all_exprs = {**cexprs, **exprs}
     rigorous = penalty == "rigorous"
@@ -176,33 +270,12 @@ def double_selection_stream(fml: str, data: Any, *, controls: str, unpenalized=N
         raise ValueError(f"could not find {missing} among the compiled columns")
     selected, penalties = {}, {}
     for target in [yname, *treat]:
-        idx = [pos[target]] + [pos[c] for c in cnames]
-        sub = _SubDesign(depvar=target, names=list(cnames), unpenalized=list(unpen),
-                         fe=design.fe, n_folds=design.n_folds,
-                         cp=_Subset(design.cp, idx), shift=design.shift[idx],
-                         weights_type=weights_type)
-        loadings = None
-        if rigorous:
-            from ._rigorous import rigorous_penalty
-            lam, loadings, _ = rigorous_penalty(sub, cluster=cl, standardize=standardize,
-                                                tol=tol, **(rigorous_options or {}))
-            path = _fit.fit(sub, l1_ratio=1.0, penalty=lam, n_lambdas=100,
-                            lambda_min_ratio=None, standardize=standardize, tol=tol,
-                            loadings=loadings, cv=False)
-            i = len(path.lambdas) - 1
-        else:
-            path = _fit.fit(sub, l1_ratio=1.0, penalty=penalty, n_lambdas=100,
-                            lambda_min_ratio=None, standardize=standardize, tol=tol,
-                            cv=needs_cv)
-            i, _ = _fit.choose(path, penalty)
-        selected[target] = [c for c, b in zip(cnames, path.coef[i], strict=True)
-                            if b != 0.0 and c not in unpen]
-        penalties[target] = float(path.lambdas[i])
+        selected[target], penalties[target], _ = _select(
+            design, target, cnames, unpen, penalty=penalty, standardize=standardize, tol=tol,
+            cluster=cl, rigorous_options=rigorous_options, groups=groups,
+            weights_type=weights_type)
     union = [c for c in cnames if c in unpen or any(c in s for s in selected.values())]
-    cp = design.cp
-    sample = cp.sample(check=False).filter(pl.col("in_sample")).drop(
-        ["in_sample", "dropped_because", cp.row_id, FOLD], strict=False)
-    cp.cleanup()
+    sample = _final_sample(design.cp)
     passthrough = {k: v for k, v in options.items() if k in _design.PASSTHROUGH}
     est = StreamingHDFE(y=[(yname, all_exprs[yname])],
                         x=[(nm, all_exprs[nm]) for nm in [*treat, *union]], fe=fe,

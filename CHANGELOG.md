@@ -25,7 +25,16 @@ The first release.
 - **`double_selection_stream`**: post-double-selection inference (Belloni,
   Chernozhukov and Hansen 2014) for one or more treatments, with always-included
   controls and robust or clustered standard errors, returning an hdfe-stream
-  regression result.
+  regression result. `groups=` selects each factor among the controls as a block
+  (group lassos).
+- **`double_selection_iv_stream`**: post-double-selection with instruments
+  (Chernozhukov, Hansen and Spindler 2015) for one endogenous treatment: the
+  controls selected for the outcome, the treatment and each instrument (hdm's
+  `rlassoIVselectX`), or, with `select_instruments=True`, the instruments selected
+  by a lasso of the treatment on them and the controls (hdm's `rlassoIV`); then
+  2SLS on the union, an hdfe-stream IV result with its first stage, or, with
+  `method="partialling_out"`, hdm's estimate (2SLS on each variable's residual
+  from its own selected controls).
 - **`double_ml_stream`**: double/debiased machine learning for the partially linear
   model (Chernozhukov et al. 2018), with lasso or elastic-net nuisances cross-fitted
   from the folds' cross-products, one or more treatments, repeated cross-fitting, and
