@@ -1,5 +1,5 @@
-"""The penalized logit: a path of penalties by proximal Newton on
-logit-stream's streamed passes (`logit_stream.core`).
+"""The penalized logit, probit and Poisson model: a path of penalties by
+proximal Newton on hdfe-stream's streamed passes (`hdfe_stream.core.newton`).
 
 The objective at a penalty lam, for coefficients b on the scale of the
 (optionally standardized) covariates and group effects a (the intercept
@@ -7,11 +7,11 @@ without a fixed effect, one per level with one), is
 
     -(1/W) sum_i w_i loglik_i(b, a) + lam * sum_j pf_j (l1 |b_j| + (1 - l1)/2 b_j^2)
 
-glmnet's binomial objective. Each outer step is one pass over the stored
+glmnet's binomial (or Poisson) objective. Each outer step is one pass over the stored
 rows that gives the log-likelihood's gradient and information at the
 current coefficients; the step minimizes the quadratic model plus the
 penalty, which is the least-squares solver's problem (`enet_path`) on the
-information with the effects profiled out exactly (logit-stream's
+information with the effects profiled out exactly (hdfe-stream's
 `NewtonMoments.profiled`), and the effects take their exact Newton step
 given b's. A step that raises the objective is halved.
 
@@ -38,14 +38,14 @@ from ._design import parse_model
 from ._folds import FOLD, with_folds
 from ._solver import enet_path
 
-# the options that go to logit_stream.core.logit_design
+# the options that go to hdfe_stream.core.newton.glm_design
 LOGIT_OPTIONS = ("workdir", "storage", "dtype", "block_mb", "chunk_mb", "polars_engine",
                  "max_memory_gb", "memory_reserve", "verbose", "logger")
 
 
 @dataclass
 class LogitModel:
-    """A compiled penalized logit and its stored rows."""
+    """A compiled penalized GLM and its stored rows."""
 
     formula: str
     depvar: str
@@ -54,17 +54,18 @@ class LogitModel:
     fe: list
     fold_by: str | None
     n_folds: int
-    ld: Any                      # logit_stream.core.LogitDesign
+    ld: Any                      # hdfe_stream.core.newton.GLMDesign
     exprs: dict
     source: Any
     weights: Any
     weights_type: str
     seed: int = 0
+    family: str = "logit"
 
 
 def build(fml, data, *, unpenalized=None, weights=None, weights_type="aweights",
-          n_folds=None, fold_by=None, seed=0, options=None) -> LogitModel:
-    from logit_stream.core import logit_design
+          n_folds=None, fold_by=None, seed=0, options=None, family="logit") -> LogitModel:
+    from hdfe_stream.core.newton import glm_design
 
     options = dict(options or {})
     unknown = sorted(set(options) - set(LOGIT_OPTIONS) - {"n_threads"})
@@ -73,7 +74,7 @@ def build(fml, data, *, unpenalized=None, weights=None, weights_type="aweights",
     lf = as_lazy(data)
     spec, yname, names, unpen, fe, exprs = parse_model(fml, unpenalized, lf)
     if len(fe) > 1:
-        raise ValueError(f"the penalized logit absorbs at most one fixed effect (got {fe}); "
+        raise ValueError(f"the penalized {family} absorbs at most one fixed effect (got {fe}); "
                          "put small dimensions in as i(var)")
     if FOLD in lf.collect_schema():
         raise ValueError(f"the data already has a column named {FOLD!r}")
@@ -99,8 +100,8 @@ def build(fml, data, *, unpenalized=None, weights=None, weights_type="aweights",
     joint = f"{spec.dep} ~ {rhs}" + (f" | {spec.fe}" if spec.fe else "")
     opts = {k: v for k, v in options.items() if k in LOGIT_OPTIONS}
     opts.setdefault("verbose", False)
-    ld = logit_design(joint, lf, weights=weights, weights_type=weights_type,
-                      split_by=split_by, n_splits=n_folds if split_by else None, **opts)
+    ld = glm_design(joint, lf, family=family, weights=weights, weights_type=weights_type,
+                    split_by=split_by, n_splits=n_folds if split_by else None, **opts)
     missing = [nm for nm in names if nm not in ld.names]
     if missing or len(ld.names) != len(names):
         ld.cleanup()
@@ -108,7 +109,7 @@ def build(fml, data, *, unpenalized=None, weights=None, weights_type="aweights",
     return LogitModel(formula=fml, depvar=yname, names=list(ld.names), unpenalized=unpen,
                       fe=list(fe), fold_by=fold_by if n_folds is not None else None,
                       n_folds=n_folds or 1, ld=ld, exprs=exprs, source=data, weights=weights,
-                      weights_type=weights_type, seed=seed)
+                      weights_type=weights_type, seed=seed, family=family)
 
 
 @dataclass
@@ -129,15 +130,39 @@ class LogitPath:
     timings: dict = field(default_factory=dict)
 
 
-def _null_effects(counts):
-    """Each model's effects with b = 0: the log odds within each group, from
-    the weighted counts (M, G, 2). A group whose outcome does not vary in the
-    model's rows gets +-inf, and one with no rows nan (left out of the model)."""
-    n0, n1 = counts[..., 0], counts[..., 1]
+def _null_effects(family, wsum, ysum):
+    """Each model's effects with b = 0, from each group's summed weight and
+    weighted outcome over the model's rows ((M, G) each): the link of the
+    group's mean (the log odds, the probit, the log). A group whose effect
+    would be infinite in the model's rows (an outcome that does not vary, or
+    for Poisson is always zero) gets +-inf, and one with no rows nan: both are
+    left out of the model."""
     with np.errstate(divide="ignore", invalid="ignore"):
-        a = np.log(n1) - np.log(n0)
-    a[(n0 == 0) & (n1 == 0)] = np.nan
+        if family == "poisson":
+            a = np.log(ysum) - np.log(wsum)
+        elif family == "probit":
+            from scipy.special import ndtri
+            a = ndtri(ysum / wsum)
+        else:
+            a = np.log(ysum) - np.log(wsum - ysum)
+    a[wsum == 0] = np.nan
     return a
+
+
+def _saturated(ld):
+    """Sum w loglik of the saturated model in each split and group (S, G):
+    the deviance is twice the excess over the fit's log-likelihood. Zero for
+    the binary families; for Poisson, sum w (y log y - y - log y!), one read
+    of the rows."""
+    S, G = ld.n_splits, ld.n_groups
+    out = np.zeros((S, G))
+    if ld.family != "poisson":
+        return out
+    from scipy.special import gammaln, xlogy
+    for _X, y, w, f, s in ld.rows():
+        t = xlogy(y, y) - y - gammaln(y + 1.0)
+        np.add.at(out, (s, f), t if w is None else w * t)
+    return out
 
 
 def _criteria(dev, N, df, k, extra):
@@ -166,8 +191,9 @@ class _Path:
         models = [np.ones(S, bool)] + [np.arange(S) != f for f in range(K)]
         self.models = np.array(models)
         M = len(models)
-        cnt = np.einsum("ms,sgy->mgy", self.models.astype(float), ld.outcome_counts)
-        self.W = cnt.sum(axis=(1, 2))
+        sel = self.models.astype(float)
+        gw, gy = sel @ ld.group_weights, sel @ ld.group_outcomes        # (M, G)
+        self.W = gw.sum(axis=1)
         if standardize:
             sel = self.models.astype(float)
             mean = sel @ ld.x_sums / self.W[:, None]
@@ -179,7 +205,7 @@ class _Path:
             self.sd = np.ones((M, k))
             self.sd_ok = np.ones(k, bool)
         self.b = np.zeros((M, k))
-        self.a = _null_effects(cnt)
+        self.a = _null_effects(ld.family, gw, gy)
         self.cur = [None] * M         # (NewtonMoments, index) at each model's point
         self.passes = 0
 
@@ -348,6 +374,8 @@ def fit_path(model: LogitModel, *, l1_ratio, penalty, n_lambdas, lambda_min_rati
     eff = np.zeros((L, G)) if keep_effects_path or G == 1 else None
     ll = np.zeros((L, M, ld.n_splits))
     held_w = np.zeros((L, M))
+    sat = _saturated(ld)                    # (S, G); zero for the binary families
+    held_sat = np.zeros((L, M))
     df = np.zeros(L)
     ever = np.zeros(k, bool)
     prev = top
@@ -387,7 +415,8 @@ def fit_path(model: LogitModel, *, l1_ratio, penalty, n_lambdas, lambda_min_rati
         if model.n_folds > 1 and st.K:
             fin = np.isfinite(st.a)                                   # (M, G)
             for f in range(st.K):
-                held_w[li, f + 1] = float((ld.outcome_counts[f].sum(axis=1) * fin[f + 1]).sum())
+                held_w[li, f + 1] = float((ld.group_weights[f] * fin[f + 1]).sum())
+                held_sat[li, f + 1] = float((sat[f] * fin[f + 1]).sum())
         # degrees of freedom: the active set (with the ridge part's shrinkage)
         act = np.flatnonzero(st.b[0] != 0)
         if l1_ratio >= 1.0 or not len(act):
@@ -402,14 +431,18 @@ def fit_path(model: LogitModel, *, l1_ratio, penalty, n_lambdas, lambda_min_rati
             df[li] = float(np.trace(np.linalg.solve(
                 Ca + lam * (1 - l1_ratio) * np.diag(st.pf[act]), Ca)))
     effects = st.a[0].copy()
-    dev = -2.0 * ll[:, 0].sum(axis=1)
+    m2ll = -2.0 * ll[:, 0].sum(axis=1)
+    # the deviance against the saturated model (for the binary families,
+    # -2 loglik); the criteria from -2 loglik
+    dev = m2ll + 2.0 * sat.sum()
     N = ld.n_obs if model.weights_type != "fweights" else ld.weight_sum
     extra = G
-    crit = _criteria(dev, N, df, k, extra)
+    crit = _criteria(m2ll, N, df, k, extra)
     cv_mean = cv_se = cv_folds = None
     if st.K:
         K = st.K
-        dev_f = np.array([-2.0 * ll[:, f + 1, f] for f in range(K)])      # (K, L)
+        dev_f = np.array([-2.0 * (ll[:, f + 1, f] - held_sat[:, f + 1])
+                          for f in range(K)])                              # (K, L)
         W_f = held_w[:, 1:].T                                             # (K, L)
         cv_folds = dev_f / W_f
         cv_mean = dev_f.sum(axis=0) / W_f.sum(axis=0)

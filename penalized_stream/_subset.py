@@ -16,6 +16,7 @@ from typing import Any
 
 import numpy as np
 import polars as pl
+import pyarrow.parquet as pq
 
 from ._folds import FOLD
 
@@ -51,10 +52,45 @@ class CrossSubset:
         return np.sum(keep, axis=0) if keep else np.zeros_like(self.gram[0])
 
     def rows(self) -> pl.LazyFrame:
-        rows = self._cp.rows()
+        return self._apply(self._cp.rows())
+
+    def _apply(self, rows: pl.LazyFrame) -> pl.LazyFrame:
         if len(self._splits) == self._cp.gram.shape[0]:
             return rows
         return rows.filter(pl.col(FOLD).is_in(self._splits.tolist()))
+
+
+# bytes of saved rows per batch in `row_batches`
+BATCH_BYTES = 256 * 2**20
+
+
+def row_batches(cp, batch_bytes: int | None = None):
+    """The saved rows of `cp` (a `CrossProducts`, or a view of one: anything
+    whose `rows()` reads them), a bounded batch at a time, each a LazyFrame
+    with the view's filters and columns applied.
+
+    A streaming Polars query over the saved rows (`cp.rows()`) holds the
+    whole file when it has thousands of columns, whatever its row groups;
+    reading it in pyarrow batches keeps the memory to one batch.
+    """
+    views = []
+    root = cp
+    while hasattr(root, "_apply"):
+        views.append(root)
+        root = root._cp
+    root.rows()                      # raises if the rows were not saved, or are gone
+    # hdfe-stream's CrossProducts keeps its file as `_rows`; the logit double
+    # selection's weighted rows (`_WeightedCross`) as `_path`, with columns
+    path = getattr(root, "_rows", None) or root._path
+    columns = getattr(root, "_names", None)
+    pf = pq.ParquetFile(path)
+    width = len(columns) if columns is not None else pf.metadata.num_columns
+    size = max(1_000, (batch_bytes or BATCH_BYTES) // (8 * max(width, 1)))
+    for batch in pf.iter_batches(batch_size=size, columns=columns):
+        lf = pl.from_arrow(batch).lazy()
+        for view in reversed(views):
+            lf = view._apply(lf)
+        yield lf
 
 
 @dataclass

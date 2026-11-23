@@ -208,28 +208,37 @@ def double_selection_iv_stream(fml: str, data: Any, *, controls: str, unpenalize
         raise ValueError(f"one endogenous treatment is supported; got {endog}")
     d = endog[0]
     exog = [nm for nm in second if nm != d]
-    _, _, first, _, _, zexprs = _names(f"{spec.dep} ~ {fs_rhs}{fe_part}", None, lf)
-    z = [nm for nm in first if nm not in exog and nm != d]
-    if not z:
+    _, _, first, _, _, _ = _names(f"{spec.dep} ~ {fs_rhs}{fe_part}", None, lf)
+    z_alone = [nm for nm in first if nm not in exog and nm != d]
+    if not z_alone:
         raise ValueError("the formula has no excluded instruments")
     cfml = f"{spec.dep} ~ {controls}{fe_part}"
     _, _, cnames, unpen, _, cexprs = _names(cfml, unpenalized, lf)
     for what, names in (("exogenous regressors", exog), ("the treatment", [d]),
-                        ("instruments", z)):
+                        ("instruments", z_alone)):
         clash = [c for c in cnames if c in names]
         if clash:
             raise ValueError(f"{clash} are both controls and {what}")
-    _check_groups(groups, penalty, z + cnames if select_instruments else cnames,
-                  "a control or an instrument" if select_instruments else "a control")
-    all_exprs = {**cexprs, **zexprs, **exprs}
-    rigorous = penalty == "rigorous"
-    needs_cv = penalty in _fit.CV_RULES
-    cl = _cluster_columns(vcov, cluster) if rigorous else None
-    # one pass: [y, exogenous, d, instruments, controls]
-    parts = [spec.rhs, " + ".join(z), controls]
+    # one pass: [y, exogenous, d, instruments, controls], the instruments as
+    # written (their compiled names, C(q)[T.2], are not a formula). Their
+    # names are those of this formula: an interaction's coding depends on the
+    # other terms (C(q):x0 alone has every level of q; beside a control x0,
+    # all but the first)
+    parts = [spec.rhs, fs_rhs, controls]
     if isinstance(unpenalized, str):
         parts.append(unpenalized)
     big = f"{spec.dep} ~ {' + '.join(parts)}{fe_part}"
+    _, _, bignames, _, _, bigexprs = _names(big, None, lf)
+    others = {*exog, d, *cnames, *unpen}
+    z = [nm for nm in bignames if nm not in others]
+    if not z:
+        raise ValueError("the formula has no excluded instruments")
+    _check_groups(groups, penalty, z + cnames if select_instruments else cnames,
+                  "a control or an instrument" if select_instruments else "a control")
+    all_exprs = {**cexprs, **bigexprs, **exprs}
+    rigorous = penalty == "rigorous"
+    needs_cv = penalty in _fit.CV_RULES
+    cl = _cluster_columns(vcov, cluster) if rigorous else None
     design = _design.build(big, data, weights=weights, weights_type=weights_type,
                            n_folds=n_folds if needs_cv else None, fold_by=fold_by,
                            seed=seed, save_rows=rigorous, carry=cl or [], options=options)

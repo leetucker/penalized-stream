@@ -1,0 +1,314 @@
+"""Time, peak memory and peak disk of penalized regressions on American
+Community Survey microdata, against scikit-learn and R's glmnet, biglasso and
+hdm, as the sample grows from 10,000 rows to the whole 2019-2023 ACS.
+
+    python benchmarks/prepare_acs.py                    # the data, once
+    python benchmarks/acs_benchmark.py                  # every model, default sizes
+    python benchmarks/acs_benchmark.py --model wage 10000 100000
+    python benchmarks/plot_benchmarks.py                # the figures
+
+The data are the people aged 25 to 64 of the 2019-2023 ACS 5-year PUMS in a
+random order (prepare_acs.py), so the first n rows with the outcome are a
+random sample of n. Every predictor enters as a categorical (C(x), its lowest
+level the reference), as they are codes. The models:
+
+    wage        a lasso of the log hourly wage on every predictor, the job's
+                included (about 2,000 columns; 5,885,502 workers), with the
+                penalty chosen by 5-fold cross-validation over 100 penalties
+                down to 1e-4 of the largest
+    gap         post-double-selection for the gender wage gap: the effect of
+                `female` on the log hourly wage, with the same predictors as
+                candidate controls and the plug-in penalty (hdm's)
+    employment  a lasso logit of employment on the predictors that do not
+                describe a job, without the four widest (birthplace, language,
+                ancestry, field of degree): 153 columns, 7,994,026 people,
+                5-fold cross-validation over 100 penalties
+
+plus, for penalized-stream only, the wage and gap models with the 2,462 PUMAs
+absorbed as a fixed effect (a richer model). The comparisons:
+
+    scikit-learn  LassoCV and LogisticRegressionCV (L1, saga) on a sparse
+                  design (CSC), the columns scaled to unit variance as
+                  penalized-stream and glmnet standardize them, all CPUs for
+                  the folds (n_jobs=-1)
+    glmnet (R)    cv.glmnet on a sparse design (Matrix), its defaults
+                  otherwise (one thread)
+    biglasso (R)  cv.biglasso on a file-backed design (bigmemory), every CPU
+    hdm (R)       rlassoEffect, post-double-selection, on a dense design
+
+Every library starts from a Parquet file of the n rows: those that need the
+data in memory read it and build their design (timed as "read");
+penalized-stream is given the path. Each configuration runs in its own
+process (_harness.py). A configuration that fails, runs out of memory or
+exceeds the timeout (an hour; three for the employment model) is not run at
+larger sizes. The cross-validated fits use different folds in each library,
+so their coefficients are not compared; the post-double-selection estimates
+are (column max_abs_diff, against penalized-stream's).
+
+Results go to benchmarks/results/acs.csv, one row per (model, size,
+configuration).
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+from _harness import (
+    DATA_DIR,
+    RESULTS_DIR,
+    external_command,
+    external_missing,
+    run_child,
+    run_configs,
+    write_machine_info,
+)
+
+SCRIPT = Path(__file__).resolve()
+SOURCE = DATA_DIR / "acs_us_2023_5yr.parquet"
+sys.path.insert(0, str(SCRIPT.parents[1] / "examples"))
+from acs_data import PREDICTORS, WAGE_PREDICTORS  # noqa: E402
+
+WIDE = ("birthplace", "language", "ancestry", "degree_field")
+FACTORS = {"wage": WAGE_PREDICTORS,
+           "gap": [p for p in WAGE_PREDICTORS if p != "female"],
+           "employment": [p for p in PREDICTORS if p not in WIDE]}
+OUTCOME = {"wage": "log_wage", "gap": "log_wage", "employment": "employed"}
+# which rows: the workers with a wage, or everyone
+POPULATION = {"wage": "workers", "gap": "workers", "employment": "people"}
+TOTAL = {"workers": 5_885_502, "people": 7_994_026}
+
+
+def rhs(names):
+    return " + ".join(f"C({nm})" for nm in names)
+
+
+CONFIGS = {
+    "wage": {
+        "penalized-stream": "ps",
+        "penalized-stream (PUMA fixed effects)": "ps-fe",
+        "scikit-learn (LassoCV, sparse)": "sk",
+        "glmnet (R, sparse)": "r-glmnet",
+        "biglasso (R, file-backed)": "r-biglasso",
+    },
+    "gap": {
+        "penalized-stream": "ps",
+        "penalized-stream (PUMA fixed effects)": "ps-fe",
+        "hdm (R)": "r-hdm",
+    },
+    "employment": {
+        "penalized-stream": "ps",
+        "scikit-learn (LogisticRegressionCV, saga, sparse)": "sk",
+        "glmnet (R, sparse)": "r-glmnet",
+    },
+}
+R_FITS = {"r-glmnet": "glmnet", "r-biglasso": "biglasso", "r-hdm": "rlassoEffect"}
+OTHER_MODEL = {"ps-fe"}
+REFERENCE = {"*": "penalized-stream", "penalized-stream (PUMA fixed effects)": None}
+# the last two: every worker (the wage models), everyone (employment); a size
+# above a model's population is that population, and is run once
+DEFAULT_SIZES = [10_000, 30_000, 100_000, 300_000, 1_000_000, 3_000_000, 5_885_502,
+                 7_994_026]
+# seconds per configuration: an hour, three for the penalized logit's model
+# (its 100-penalty path reads the data about 330 times)
+TIMEOUT_S = {"wage": 3600, "gap": 3600, "employment": 3 * 3600}
+CHECK = {"gap": ["female"]}
+
+
+# --------------------------------------------------------------------------
+# data
+# --------------------------------------------------------------------------
+
+def sample_path(model, n):
+    """The first n rows of the model's population (all of it if n is at
+    least its size), as a Parquet file."""
+    import polars as pl
+    if not SOURCE.exists():
+        import prepare_acs
+        prepare_acs.main([])
+    population = POPULATION[model]
+    n = min(n, TOTAL[population])
+    path = DATA_DIR / f"acs_{population}_{n}.parquet"
+    if not path.exists():
+        lf = pl.scan_parquet(SOURCE)
+        if population == "workers":
+            lf = lf.filter(pl.col("log_wage").is_not_null())
+        lf.head(n).sink_parquet(path, row_group_size=250_000)
+    return path
+
+
+def warmup_data(kind):
+    model = kind.split(":", 1)[0]
+    return 10_000, sample_path(model, 10_000)
+
+
+def sparse_design(df, factors, scale=True):
+    """The one-hot design of `factors` (every one a categorical, its lowest
+    level the reference) as a CSC matrix, its columns scaled to unit
+    variance if `scale`; and the column names, C(x)[T.v]."""
+    import scipy.sparse as sp
+    n = df.height
+    rows, cols, names = [], [], []
+    p = 0
+    for f in factors:
+        v = df[f].to_numpy()
+        levels = np.unique(v)[1:]
+        if not len(levels):
+            continue
+        j = np.searchsorted(levels, v)
+        hit = (j < len(levels)) & (levels[np.minimum(j, len(levels) - 1)] == v)
+        rows.append(np.flatnonzero(hit))
+        cols.append(p + j[hit])
+        names += [f"C({f})[T.{x}]" for x in levels]
+        p += len(levels)
+    r = np.concatenate(rows)
+    c = np.concatenate(cols)
+    X = sp.csc_matrix((np.ones(len(r)), (r, c)), shape=(n, p))
+    if scale:
+        share = np.asarray(X.mean(axis=0)).ravel()
+        sd = np.sqrt(share * (1 - share))
+        sd[sd == 0] = 1.0
+        X = X @ sp.diags(1.0 / sd)
+        X = X.tocsc()
+    return X, names
+
+
+# --------------------------------------------------------------------------
+# the child process
+# --------------------------------------------------------------------------
+
+def run_penalized(model, lib, path, workdir):
+    import penalized_stream as ps
+    fe = " | puma_id" if lib == "ps-fe" else ""
+    opts = dict(workdir=str(workdir), verbose=False)
+    t0 = time.perf_counter()
+    extra = {}
+    if model == "wage":
+        fit = ps.lasso_stream(f"log_wage ~ {rhs(FACTORS[model])}{fe}", str(path),
+                              penalty="cv", **opts)
+        coefs = {}
+        extra = {"selected": len(fit.selected()), "lambda_min": float(fit.lambda_min),
+                 "cv_error": float(np.min(fit.cv_mean))}
+    elif model == "gap":
+        fit = ps.double_selection_stream(f"log_wage ~ female{fe}", str(path),
+                                         controls=rhs(FACTORS[model]), vcov="hetero", **opts)
+        coefs = {"female": float(fit.coef()["female"])}
+        extra = {"selected": len(fit.double_selection.union),
+                 "female_se": float(fit.se[fit.coefnames.index("female")])}
+    else:
+        fit = ps.lasso_logit_stream(f"employed ~ {rhs(FACTORS[model])}", str(path),
+                                    penalty="cv", **opts)
+        coefs = {}
+        extra = {"selected": len(fit.selected()), "lambda_min": float(fit.lambda_min),
+                 "cv_error": float(np.min(fit.cv_mean))}
+    t_fit = time.perf_counter() - t0
+    diag = getattr(fit, "diagnostics", {}) or {}
+    return {"t_read": 0.0, "t_fit": t_fit, "n_obs": int(fit.n_obs),
+            "iterations": int(diag.get("passes", 0) or 0), "converged": True,
+            "k": len(fit.coefnames), "reported_disk_mb": float(diag.get("disk_peak_gb", 0) or 0)
+            * 1000, "coefs": coefs, **extra}
+
+
+def run_sklearn(model, path):
+    import polars as pl
+    t0 = time.perf_counter()
+    y_name = OUTCOME[model]
+    df = pl.read_parquet(path, columns=[y_name, *FACTORS[model]]).drop_nulls()
+    X, names = sparse_design(df, FACTORS[model])
+    y = df[y_name].to_numpy()
+    del df
+    t_read = time.perf_counter() - t0
+    t0 = time.perf_counter()
+    if model == "wage":
+        from sklearn.linear_model import LassoCV
+        m = LassoCV(cv=5, alphas=100, eps=1e-4, n_jobs=-1)
+        m.fit(X, y)
+        extra = {"selected": int(np.sum(m.coef_ != 0)), "lambda_min": float(m.alpha_),
+                 "cv_error": float(np.min(m.mse_path_.mean(axis=1)))}
+        its = int(np.max(m.n_iter_)) if np.ndim(m.n_iter_) else int(m.n_iter_)
+    else:
+        from sklearn.linear_model import LogisticRegressionCV
+        # glmnet's grid: 100 penalties down to 1e-4 of the largest, as C = 1 / (n lambda)
+        n = X.shape[0]
+        g = np.abs(X.T @ (y - y.mean())) / n
+        lam = float(np.max(g)) * np.geomspace(1.0, 1e-4, 100)
+        m = LogisticRegressionCV(Cs=1.0 / (n * lam), l1_ratios=[1.0], solver="saga", cv=5,
+                                 scoring="neg_log_loss", n_jobs=-1, max_iter=1000,
+                                 use_legacy_attributes=False)
+        m.fit(X, y)
+        extra = {"selected": int(np.sum(m.coef_ != 0)),
+                 "lambda_min": float(1.0 / (n * np.ravel(m.C_)[0]))}
+        its = int(np.max(m.n_iter_))
+    t_fit = time.perf_counter() - t0
+    return {"t_read": t_read, "t_fit": t_fit, "n_obs": int(X.shape[0]), "iterations": its,
+            "converged": True, "k": int(X.shape[1]) + 1, "coefs": {}, **extra}
+
+
+def runner(config, n, path, workdir):
+    model, lib = config.split(":", 1)
+    if lib.startswith("ps"):
+        return run_penalized(model, lib, path, workdir)
+    if lib == "sk":
+        return run_sklearn(model, path)
+    raise ValueError(config)
+
+
+# --------------------------------------------------------------------------
+# the parent
+# --------------------------------------------------------------------------
+
+def r_command(model, path):
+    def command(label, kind):
+        lib = kind.split(":", 1)[1]
+        if lib not in R_FITS:
+            return None
+        workdir = RESULTS_DIR / "work" / kind.replace(":", "_")
+        spec = dict(fit=R_FITS[lib], path=path, outcome=OUTCOME[model],
+                    factors=FACTORS[model], nfolds=5, workdir=workdir,
+                    family="binomial" if model == "employment" else "gaussian",
+                    check=CHECK.get(model, []))
+        if model == "gap":
+            spec["treatment"] = "female"
+        cmd = external_command("R", **spec)
+        return cmd or external_missing("R")
+    return command
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("sizes", nargs="*", type=int)
+    ap.add_argument("--model", choices=list(CONFIGS), action="append")
+    ap.add_argument("--only", nargs="+", help="configuration labels to run")
+    ap.add_argument("--timeout", type=float, help="seconds (default: TIMEOUT_S)")
+    args = ap.parse_args(argv)
+    sizes = args.sizes or DEFAULT_SIZES
+    models = args.model or list(CONFIGS)
+    out = RESULTS_DIR / "acs.csv"
+    write_machine_info(RESULTS_DIR / "machine.json")
+    for model in models:
+        seen = set()
+        for n in sizes:
+            path = sample_path(model, n)
+            n_model = min(n, TOTAL[POPULATION[model]])
+            if n_model in seen:
+                continue
+            seen.add(n_model)
+            configs = {label: f"{model}:{lib}" for label, lib in CONFIGS[model].items()
+                       if lib not in OTHER_MODEL}
+            configs.update({label: f"{model}:{lib}" for label, lib in CONFIGS[model].items()
+                            if lib in OTHER_MODEL})
+            run_configs(SCRIPT, out, model, n_model, path, configs,
+                        command=r_command(model, path),
+                        timeout=args.timeout or TIMEOUT_S[model],
+                        only=args.only, reference=REFERENCE, warmup=warmup_data)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "--child":
+        _, _, config, n, path, workdir = sys.argv
+        run_child(runner, config, n, path, workdir)
+    else:
+        main()

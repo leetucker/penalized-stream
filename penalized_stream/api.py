@@ -207,7 +207,7 @@ def ridge_stream(fml: str, data: Any, *, penalty: str | float = "cv", unpenalize
 lasso_stream.__doc__ = ("""Lasso: least squares with an L1 penalty on the covariates,
     from one pass over the data (two or more for ``penalty="rigorous"``).
 
-    Minimizes 1/(2W) sum_i w_i (y_i - b0 - x_i'b)^2 + penalty * sum_j |b_j|
+    Minimizes ``1/(2W) sum_i w_i (y_i - b0 - x_i'b)^2 + penalty * sum_j |b_j|``
     over standardized covariates, W the sum of the weights, after the fixed
     effects are partialled out: glmnet's and scikit-learn's lasso.
 """ + _DOC_COMMON.format(rigorous=", ``\"rigorous\"`` (Belloni, Chen, Chernozhukov "
@@ -217,8 +217,8 @@ lasso_stream.__doc__ = ("""Lasso: least squares with an L1 penalty on the covari
 elastic_net_stream.__doc__ = ("""Elastic net: least squares with a mix of L1 and L2
     penalties on the covariates, from one pass over the data.
 
-    Minimizes 1/(2W) sum_i w_i (y_i - b0 - x_i'b)^2
-    + penalty * sum_j (l1_ratio |b_j| + (1 - l1_ratio)/2 b_j^2) over
+    Minimizes ``1/(2W) sum_i w_i (y_i - b0 - x_i'b)^2
+    + penalty * sum_j (l1_ratio |b_j| + (1 - l1_ratio)/2 b_j^2)`` over
     standardized covariates: scikit-learn's ElasticNet. glmnet's elastic net
     (alpha = l1_ratio) differs unless the outcome's standard deviation is 1.
 

@@ -10,7 +10,15 @@ from .double_ml import DoubleMLResult, double_ml_stream
 from .double_selection import DoubleSelection, double_selection_stream
 from .double_selection_iv import DoubleSelectionIV, double_selection_iv_stream
 from .double_selection_logit import double_selection_logit_stream
-from .logit import PenalizedLogitResult, elastic_net_logit_stream, lasso_logit_stream
+from .logit import (
+    PenalizedLogitResult,
+    elastic_net_logit_stream,
+    elastic_net_poisson_stream,
+    elastic_net_probit_stream,
+    lasso_logit_stream,
+    lasso_poisson_stream,
+    lasso_probit_stream,
+)
 from .reporting import etable
 from .results import PenalizedResult
 from .stability import StabilityResult, stability_selection_stream
@@ -31,9 +39,13 @@ __all__ = [
     "double_selection_logit_stream",
     "double_selection_stream",
     "elastic_net_logit_stream",
+    "elastic_net_poisson_stream",
+    "elastic_net_probit_stream",
     "elastic_net_stream",
     "etable",
     "lasso_logit_stream",
+    "lasso_poisson_stream",
+    "lasso_probit_stream",
     "lasso_stream",
     "ridge_stream",
     "stability_selection_stream",

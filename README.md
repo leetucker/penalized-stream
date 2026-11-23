@@ -6,9 +6,10 @@ and inference after selection: post-double-selection (with instruments, too),
 double machine learning, the debiased lasso and stability selection
 (`lasso_stream`, `ridge_stream`, `elastic_net_stream`, `double_selection_stream`,
 `double_selection_iv_stream`, `double_ml_stream`, `debiased_lasso_stream`,
-`stability_selection_stream`); and the penalized
-logit, with post-double-selection for a binary outcome (`lasso_logit_stream`,
-`elastic_net_logit_stream`, `double_selection_logit_stream`).
+`stability_selection_stream`); and the penalized logit, probit and Poisson
+model, with post-double-selection for a binary outcome (`lasso_logit_stream`,
+`elastic_net_logit_stream`, `lasso_probit_stream`, `lasso_poisson_stream`, ...,
+`double_selection_logit_stream`).
 
 ```python
 from penalized_stream import lasso_stream, double_selection_stream
@@ -29,6 +30,10 @@ effect = double_selection_stream(
 )
 effect.summary()                   # the union effect, with clustered standard errors
 ```
+
+The documentation, with worked examples on the American Community Survey
+and a guide to choosing a method, is at
+<https://leetucker.github.io/penalized-stream/>.
 
 Formulas follow [pyfixest](https://github.com/py-econometrics/pyfixest)
 syntax and are compiled by [hdfe-stream](https://github.com/leetucker/hdfe-stream),
@@ -88,19 +93,22 @@ penalized.
   2010; Shah and Samworth 2013): each covariate's (or group's) selection
   probability over 100 half-samples, the stable set and the bound on false
   selections, as R's stabs computes them, from one pass.
-- **The penalized logit** (`lasso_logit_stream`, `elastic_net_logit_stream`):
-  a binary outcome, with no absorbed fixed effect or one, cross-validated on
-  the held-out deviance, by an information criterion, or with the plug-in
-  penalty of Belloni, Chernozhukov and Wei (hdm's `rlassologit`). Each Newton
-  step is one read of the data, shared by every cross-validation model: about
-  two reads per penalty, so a path of 100 penalties reads the data about 200
-  times (from logit-stream's compact copy of it, not the source). glmnet's
-  coefficients and cross-validation curves.
+- **The penalized logit, probit and Poisson model** (`lasso_logit_stream`,
+  `elastic_net_logit_stream`, `lasso_probit_stream`, `elastic_net_probit_stream`,
+  `lasso_poisson_stream`, `elastic_net_poisson_stream`): with no absorbed fixed
+  effect or one, cross-validated on the held-out deviance, by an information
+  criterion, or (the logit) with the plug-in penalty of Belloni, Chernozhukov
+  and Wei (hdm's `rlassologit`). Each Newton step is one read of the data,
+  shared by every cross-validation model, from each row's nonzeros when the
+  design is indicators: a path of 100 penalties reads the data about 300 times
+  (from hdfe-stream's compact copy of it, not the source). glmnet's
+  coefficients and cross-validation curves (the logit and Poisson; glmnet has
+  no probit).
 - **Post-double-selection for a binary outcome**
   (`double_selection_logit_stream`; Belloni, Chernozhukov and Wei 2016): a
   lasso logit of the outcome, a lasso of each treatment weighted by the
-  logit's variance, and a final logit (logit-stream's) with robust or
-  clustered standard errors.
+  logit's variance, and a final logit (hdfe-stream's `feglm_stream`) with
+  robust or clustered standard errors.
 - **Results**: `summary()`, `tidy()`, `coef()`, `selected()`, the whole path
   (`path()`, `cv()`), `plot_path()`, `plot_cv()`, lazy `predict()`, and
   `sample()` (which rows were used, and why the others were not).
@@ -157,8 +165,7 @@ lassopack's.
 pip install penalized-stream
 ```
 
-Python 3.10 or later. It installs hdfe-stream (0.12.0 or later),
-logit-stream (0.6.0 or later), Polars,
+Python 3.10 or later. It installs hdfe-stream (0.13.0 or later), Polars,
 NumPy, SciPy and numba. Plots need matplotlib (`pip install penalized-stream[plot]`).
 
 ## Testing

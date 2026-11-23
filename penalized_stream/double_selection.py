@@ -68,7 +68,9 @@ class _Subset:
         return np.sum(keep, axis=0)
 
     def rows(self):
-        rows = self._cp.rows()
+        return self._apply(self._cp.rows())
+
+    def _apply(self, rows):
         if self._target is not None:
             rows = rows.with_columns(self._target[2].alias(self._target[0]))
         return rows

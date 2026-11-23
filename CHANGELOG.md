@@ -47,18 +47,21 @@ The first release.
 - **`stability_selection_stream`**: stability selection with complementary pairs
   (Meinshausen and Buhlmann 2010; Shah and Samworth 2013), with stabs' selection rule
   and bounds on the expected number of false selections, for covariates or groups.
-- **`lasso_logit_stream`, `elastic_net_logit_stream`**: the penalized binary logit,
-  with no absorbed fixed effect or one, weights and unpenalized covariates; glmnet's
-  binomial objective. The penalty is chosen by cross-validation on the held-out
-  deviance, an information criterion, Belloni, Chernozhukov and Wei's plug-in penalty
-  (as hdm's `rlassologit`), or given. Fitted by proximal Newton on logit-stream's
-  stored rows (`logit_stream.core`): each step is one read of the data, shared by
-  every cross-validation model, about two reads per penalty. Returns a
-  `PenalizedLogitResult`, with `predict()` probabilities and `fixef()`.
+- **`lasso_logit_stream`, `elastic_net_logit_stream`, `lasso_probit_stream`,
+  `elastic_net_probit_stream`, `lasso_poisson_stream`, `elastic_net_poisson_stream`**:
+  the penalized logit, probit and Poisson model, with no absorbed fixed effect or one,
+  weights and unpenalized covariates; glmnet's binomial and Poisson objectives. The
+  penalty is chosen by cross-validation on the held-out deviance, an information
+  criterion, (the logit) Belloni, Chernozhukov and Wei's plug-in penalty (as hdm's
+  `rlassologit`), or given. Fitted by proximal Newton on hdfe-stream's stored rows
+  (`hdfe_stream.core.newton`): each step is one read of the data, shared by every
+  cross-validation model, with the products formed from each row's nonzeros for a
+  design of indicators; two to five reads per penalty. Returns a
+  `PenalizedLogitResult`, with `predict()` means (probabilities) and `fixef()`.
 - **`double_selection_logit_stream`**: post-double-selection for a binary outcome
   (Belloni, Chernozhukov and Wei 2016): a lasso logit of the outcome, a weighted lasso
-  of each treatment, and a final logit (logit-stream's) on the union, with its robust
-  or clustered standard errors.
+  of each treatment, and a final logit (hdfe-stream's `feglm_stream`) on the union,
+  with its robust or clustered standard errors.
 - **`PenalizedResult`**: `summary()`, `tidy()`, `coef()`, `selected()`, `path()`,
   `cv()`, `plot_path()`, `plot_cv()`, `predict()` and `sample()`.
 - **`etable`**: a table of penalized fits, their selected coefficients side by side

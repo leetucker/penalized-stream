@@ -94,3 +94,21 @@ def test_cross_validated_penalty(workdir):
     rig = double_selection_stream("y ~ d", df, controls=controls, workdir=workdir,
                                   verbose=False)
     assert len(fit.double_selection.union) >= len(rig.double_selection.union)
+
+
+@pytest.mark.parametrize("vcov", ["hetero", {"CRV1": "g"}])
+def test_loadings_read_in_batches(workdir, monkeypatch, vcov):
+    """The plug-in loadings read the saved rows a batch at a time: with
+    batches of 1,000 rows (9 of them, so the clustered sums are compacted
+    across batches) the fit is the one from a single batch."""
+    from penalized_stream import _subset
+
+    df, controls = _confounded(n=9000, seed=3)
+    one = double_selection_stream("y ~ d", df, controls=controls, vcov=vcov,
+                                  workdir=workdir, verbose=False)
+    monkeypatch.setattr(_subset, "BATCH_BYTES", 1)
+    many = double_selection_stream("y ~ d", df, controls=controls, vcov=vcov,
+                                   workdir=workdir, verbose=False)
+    assert many.double_selection.selected == one.double_selection.selected
+    np.testing.assert_allclose(many.coef()["d"], one.coef()["d"], rtol=1e-12)
+    np.testing.assert_allclose(many.se, one.se, rtol=1e-12)

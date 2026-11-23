@@ -1,5 +1,7 @@
-"""lasso_logit_stream and elastic_net_logit_stream: the penalized binary
-logit, with no absorbed fixed effect or one, on logit-stream's passes."""
+"""The penalized logit, probit and Poisson model, with no absorbed fixed
+effect or one, on hdfe-stream's Newton passes (`hdfe_stream.core.newton`):
+`lasso_logit_stream`, `elastic_net_logit_stream` and their probit and Poisson
+counterparts."""
 
 from __future__ import annotations
 
@@ -19,13 +21,17 @@ from .results import PenalizedResult
 
 @dataclass(repr=False)
 class PenalizedLogitResult(PenalizedResult):
-    """A penalized logit along a path of penalties, and the penalty chosen
-    on it. As `PenalizedResult`, with the cross-validated error the mean
-    binomial deviance (-2 log-likelihood per unit of weight) of the held-out
-    rows, and:
+    """A penalized logit, probit or Poisson model along a path of penalties,
+    and the penalty chosen on it. As `PenalizedResult`, with the
+    cross-validated error the mean deviance (per unit of weight) of the
+    held-out rows -- for the logit and probit -2 log-likelihood, for Poisson
+    twice the excess of the saturated model's log-likelihood, as glmnet's --
+    and:
 
     Attributes
     ----------
+    family : str
+        ``"logit"``, ``"probit"`` or ``"poisson"``.
     effects : numpy.ndarray
         The group effects at the chosen penalty (the intercept, alone, with
         no fixed effect).
@@ -38,13 +44,15 @@ class PenalizedLogitResult(PenalizedResult):
     effects: Any = None
     fe_levels: Any = None
     deviance: Any = None
+    family: str = "logit"
     _source: Any = None
 
     cv_measure = "deviance"
 
     @property
     def method(self) -> str:
-        return {1.0: "Lasso logit"}.get(self.l1_ratio, "Elastic net logit")
+        return (("Lasso " if self.l1_ratio == 1.0 else "Elastic net ")
+                + {"logit": "logit", "probit": "probit", "poisson": "Poisson"}[self.family])
 
     def fixef(self) -> pl.DataFrame:
         """The fixed effect's estimated group effects at the chosen penalty."""
@@ -55,7 +63,8 @@ class PenalizedLogitResult(PenalizedResult):
     def predict(self, newdata=None, which=None, type: str = "response") -> pl.LazyFrame:
         """`newdata` (by default the data fitted), lazily, with ``xb`` (the
         linear predictor, the group's effect included) and with
-        ``type="response"`` ``probability``. With a fixed effect, a row of a
+        ``type="response"`` the mean: ``probability`` for the logit and probit,
+        ``mean`` for Poisson. With a fixed effect, a row of a
         group not in the fit gets nulls; only the chosen penalty's effects are
         kept, so `which` must be the chosen one."""
         if type not in ("response", "link"):
@@ -82,15 +91,24 @@ class PenalizedLogitResult(PenalizedResult):
             xb = pl.when(pl.col(eff).is_null()).then(None).otherwise(xb)
         frame = frame.with_columns(xb.cast(pl.Float64).alias("xb"))
         if type == "response":
-            frame = frame.with_columns((1.0 / (1.0 + (-pl.col("xb")).exp())).alias("probability"))
+            xb = pl.col("xb")
+            if self.family == "logit":
+                frame = frame.with_columns((1.0 / (1.0 + (-xb).exp())).alias("probability"))
+            elif self.family == "probit":
+                frame = frame.with_columns(xb.map_batches(
+                    lambda v: pl.Series(norm.cdf(v.to_numpy())), return_dtype=pl.Float64,
+                    is_elementwise=True).alias("probability"))
+            else:
+                frame = frame.with_columns(xb.exp().alias("mean"))
         return frame.drop(eff, strict=False) if self.fe_names else frame
 
     def sample(self, check: bool = True):
-        raise NotImplementedError("sample() is not available for the penalized logit")
+        raise NotImplementedError("sample() is not available for the penalized GLMs")
 
     def summary_dict(self, coefficients: bool = True) -> dict:
         out = super().summary_dict(coefficients)
-        out["family"] = "binomial"
+        out["family"] = {"logit": "binomial", "probit": "binomial (probit link)",
+                         "poisson": "poisson"}[self.family]
         return out
 
 
@@ -102,13 +120,16 @@ def _rigorous_lambda(n, p, c, gamma):
 
 def _run(fml, data, *, l1_ratio, penalty, unpenalized, weights, weights_type, n_folds,
          fold_by, seed, n_lambdas, lambda_min_ratio, standardize, tol, rigorous_options,
-         options):
+         options, family="logit"):
     if not 0.0 <= l1_ratio <= 1.0:
         raise ValueError("l1_ratio must be between 0 and 1")
     needs_cv = penalty in _fit.CV_RULES
     rigorous = penalty == "rigorous"
     if rigorous and l1_ratio != 1.0:
         raise ValueError("penalty='rigorous' is a lasso penalty (l1_ratio=1)")
+    if rigorous and family != "logit":
+        raise ValueError("penalty='rigorous' is the logit's plug-in penalty; for the "
+                         f"{family} use 'cv', a criterion or a value")
     if not rigorous and not needs_cv and not (
             penalty in _fit.CRITERIA or (isinstance(penalty, (int, float))
                                          and not isinstance(penalty, bool))):
@@ -120,7 +141,7 @@ def _run(fml, data, *, l1_ratio, penalty, unpenalized, weights, weights_type, n_
     with thread_scope(n_threads):
         model = _logit.build(fml, data, unpenalized=unpenalized, weights=weights,
                              weights_type=weights_type, n_folds=folds, fold_by=fold_by,
-                             seed=seed, options=options)
+                             seed=seed, options=options, family=family)
         try:
             info = {}
             value = penalty
@@ -169,24 +190,24 @@ def _run(fml, data, *, l1_ratio, penalty, unpenalized, weights, weights_type, n_
         n_levels={model.fe[0]: ld.n_groups} if model.fe else {}, dropped=path.dropped,
         weights=weights, weights_type=weights_type, diagnostics=diag, _exprs=model.exprs,
         effects=np.asarray(effects), fe_levels=ld.fe_levels, deviance=path.deviance,
-        _source=data)
+        family=family, _source=data)
 
 
 _DOC = """
-    Minimizes -(1/W) sum_i w_i loglik_i + penalty * {form} over standardized
-    covariates, W the sum of the weights: glmnet's binomial objective. The
-    intercept, or with one absorbed fixed effect each group's effect, is not
-    penalized. Each step of the fit is one read of the data (stored once, by
-    logit-stream), shared by the cross-validation's models; a path takes a
-    few reads per penalty.
+    Minimizes ``-(1/W) sum_i w_i loglik_i + penalty * {form}`` over
+    standardized covariates, W the sum of the weights: glmnet's {objective}
+    objective. The intercept, or with one absorbed fixed effect each group's
+    effect, is not penalized. Each step of the fit is one read of the data
+    (stored once, by hdfe-stream), shared by the cross-validation's models; a
+    path takes a few reads per penalty.
 
     Parameters
     ----------
     fml : str
-        ``"y ~ x1 + x2 + i(region)"`` or ``"y ~ x1 + x2 | firm"``: a 0/1
-        outcome, the covariates (penalized) and at most one fixed effect.
-        Groups of the fixed effect whose outcome never varies are dropped
-        (their effects would be infinite).
+        ``"y ~ x1 + x2 + i(region)"`` or ``"y ~ x1 + x2 | firm"``: {outcome},
+        the covariates (penalized) and at most one fixed effect. Groups of
+        the fixed effect whose effects would be infinite ({infinite}) are
+        dropped.
     data : str, Path, polars.LazyFrame or polars.DataFrame
     penalty : str or float, default "cv"
         ``"cv"`` (the smallest cross-validated deviance, lambda_min),
@@ -200,9 +221,9 @@ _DOC = """
     fold_by : str, optional
         ``"rows"`` (the default) or a column whose values make the folds. Not
         the fixed effect: a held-out group would have no estimated effect.
-        A group whose outcome does not vary within a fold's training rows
-        (or that has none) is left out of that fold's model, and its
-        held-out rows out of that fold's deviance.
+        A group whose effect would be infinite in a fold's training rows (or
+        that has none) is left out of that fold's model, and its held-out
+        rows out of that fold's deviance.
     seed : int, default 0
     n_lambdas : int, default 100
     lambda_min_ratio : float, optional
@@ -215,9 +236,9 @@ _DOC = """
         Convergence of each penalty's Newton steps: the largest change in a
         coefficient, squared and weighted by its information.
     **options
-        logit-stream's options for the stored rows: ``workdir``, ``storage``,
-        ``dtype``, ``block_mb``, ``chunk_mb``, ``max_memory_gb``, ``verbose``;
-        and ``n_threads``.
+        Options for the stored rows: ``workdir``, ``storage``, ``dtype``,
+        ``block_mb``, ``chunk_mb``, ``max_memory_gb``, ``verbose``; and
+        ``n_threads``.
 
     Returns
     -------
@@ -229,41 +250,69 @@ _RIGOROUS = (", ``\"rigorous\"`` (Belloni, Chernozhukov and Wei's plug-in penalt
              "``rigorous_options`` sets ``c`` (1.1) and ``gamma`` (0.1 / log n))")
 
 
-def lasso_logit_stream(fml: str, data: Any, *, penalty: str | float = "cv", unpenalized=None,
-                       weights=None, weights_type: str = "aweights", n_folds: int = 5,
-                       fold_by: str | None = None, seed: int = 0, n_lambdas: int = 100,
-                       lambda_min_ratio: float | None = None, standardize: bool = True,
-                       tol: float = 1e-7, rigorous_options: dict | None = None,
-                       **options) -> PenalizedLogitResult:
-    return _run(fml, data, l1_ratio=1.0, penalty=penalty, unpenalized=unpenalized,
-                weights=weights, weights_type=weights_type, n_folds=n_folds, fold_by=fold_by,
-                seed=seed, n_lambdas=n_lambdas, lambda_min_ratio=lambda_min_ratio,
-                standardize=standardize, tol=tol, rigorous_options=rigorous_options,
-                options=options)
+_FAMILY_DOC = {
+    "logit": dict(name="logit", objective="binomial", outcome="a 0/1 outcome",
+                  infinite="an outcome that never varies"),
+    "probit": dict(name="probit", objective="binomial, with the probit link in place of the logit,",
+                   outcome="a 0/1 outcome", infinite="an outcome that never varies"),
+    "poisson": dict(name="Poisson model", objective="Poisson",
+                    outcome="a nonnegative outcome (a count)",
+                    infinite="an outcome that is always zero"),
+}
 
 
-def elastic_net_logit_stream(fml: str, data: Any, *, l1_ratio: float = 0.5,
-                             penalty: str | float = "cv", unpenalized=None, weights=None,
-                             weights_type: str = "aweights", n_folds: int = 5,
-                             fold_by: str | None = None, seed: int = 0, n_lambdas: int = 100,
-                             lambda_min_ratio: float | None = None, standardize: bool = True,
-                             tol: float = 1e-7, **options) -> PenalizedLogitResult:
-    return _run(fml, data, l1_ratio=float(l1_ratio), penalty=penalty,
-                unpenalized=unpenalized, weights=weights, weights_type=weights_type,
-                n_folds=n_folds, fold_by=fold_by, seed=seed, n_lambdas=n_lambdas,
-                lambda_min_ratio=lambda_min_ratio, standardize=standardize, tol=tol,
-                rigorous_options=None, options=options)
-
-
-lasso_logit_stream.__doc__ = ("The lasso logit: a binary logit with an L1 penalty on the "
-                              "covariates.\n" + _DOC.format(form="sum_j |b_j|",
-                                                            rigorous=_RIGOROUS)
-                              + """    rigorous_options : dict, optional
+def _lasso(family):
+    def fit(fml: str, data: Any, *, penalty: str | float = "cv", unpenalized=None,
+            weights=None, weights_type: str = "aweights", n_folds: int = 5,
+            fold_by: str | None = None, seed: int = 0, n_lambdas: int = 100,
+            lambda_min_ratio: float | None = None, standardize: bool = True,
+            tol: float = 1e-7, rigorous_options: dict | None = None,
+            **options) -> PenalizedLogitResult:
+        return _run(fml, data, l1_ratio=1.0, penalty=penalty, unpenalized=unpenalized,
+                    weights=weights, weights_type=weights_type, n_folds=n_folds,
+                    fold_by=fold_by, seed=seed, n_lambdas=n_lambdas,
+                    lambda_min_ratio=lambda_min_ratio, standardize=standardize, tol=tol,
+                    rigorous_options=rigorous_options, options=options, family=family)
+    d = _FAMILY_DOC[family]
+    fit.__name__ = fit.__qualname__ = ("lasso_poisson_stream" if family == "poisson"
+                                       else f"lasso_{family}_stream")
+    fit.__doc__ = (f"The lasso {d['name']}: an L1 penalty on the covariates.\n"
+                   + _DOC.format(form="sum_j |b_j|", objective=d["objective"],
+                                 outcome=d["outcome"], infinite=d["infinite"],
+                                 rigorous=_RIGOROUS if family == "logit" else "")
+                   + ("""    rigorous_options : dict, optional
         With ``penalty="rigorous"``: ``c`` and ``gamma``.
-""")
-elastic_net_logit_stream.__doc__ = (
-    "The elastic-net logit: a binary logit with a mix of L1 and L2 penalties.\n"
-    + _DOC.format(form="sum_j (l1_ratio |b_j| + (1 - l1_ratio)/2 b_j^2)", rigorous="")
-    + """    l1_ratio : float, default 0.5
+""" if family == "logit" else ""))
+    return fit
+
+
+def _elastic_net(family):
+    def fit(fml: str, data: Any, *, l1_ratio: float = 0.5, penalty: str | float = "cv",
+            unpenalized=None, weights=None, weights_type: str = "aweights",
+            n_folds: int = 5, fold_by: str | None = None, seed: int = 0,
+            n_lambdas: int = 100, lambda_min_ratio: float | None = None,
+            standardize: bool = True, tol: float = 1e-7, **options) -> PenalizedLogitResult:
+        return _run(fml, data, l1_ratio=float(l1_ratio), penalty=penalty,
+                    unpenalized=unpenalized, weights=weights, weights_type=weights_type,
+                    n_folds=n_folds, fold_by=fold_by, seed=seed, n_lambdas=n_lambdas,
+                    lambda_min_ratio=lambda_min_ratio, standardize=standardize, tol=tol,
+                    rigorous_options=None, options=options, family=family)
+    d = _FAMILY_DOC[family]
+    fit.__name__ = fit.__qualname__ = ("elastic_net_poisson_stream" if family == "poisson"
+                                       else f"elastic_net_{family}_stream")
+    fit.__doc__ = (f"The elastic-net {d['name']}: a mix of L1 and L2 penalties.\n"
+                   + _DOC.format(form="sum_j (l1_ratio |b_j| + (1 - l1_ratio)/2 b_j^2)",
+                                 objective=d["objective"], outcome=d["outcome"],
+                                 infinite=d["infinite"], rigorous="")
+                   + """    l1_ratio : float, default 0.5
         The L1 share of the penalty (glmnet's alpha): 1 is the lasso.
 """)
+    return fit
+
+
+lasso_logit_stream = _lasso("logit")
+elastic_net_logit_stream = _elastic_net("logit")
+lasso_probit_stream = _lasso("probit")
+elastic_net_probit_stream = _elastic_net("probit")
+lasso_poisson_stream = _lasso("poisson")
+elastic_net_poisson_stream = _elastic_net("poisson")

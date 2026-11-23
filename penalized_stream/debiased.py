@@ -37,8 +37,10 @@ class DebiasedLassoResult(RegressionResult):
     tests (`summary`, `tidy`, `confint`, `wald_test`, `etable` through
     hdfe_stream.etable, as for any of the suite's regression results).
 
-    Attributes beyond `RegressionResult`'s
-    --------------------------------------
+    Beyond `RegressionResult`'s attributes:
+
+    Attributes
+    ----------
     lasso : dict
         The initial lasso's coefficients (``{name: value}``), all covariates.
     penalty : float

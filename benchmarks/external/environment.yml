@@ -1,0 +1,18 @@
+# R and the R packages of the benchmarks' "(R)" configurations, from
+# conda-forge, at the versions the published results were measured with:
+#
+#   micromamba create -p benchmarks/external/.r -f benchmarks/external/environment.yml
+#
+# (or conda/mamba with the same arguments). See benchmarks/README.md.
+name: penalized-stream-benchmarks-r
+channels:
+  - conda-forge
+dependencies:
+  - r-base=4.5.3
+  - r-arrow=25.0.1
+  - r-jsonlite=2.0.0
+  - r-matrix=1.7_6          # the sparse design glmnet is given
+  - r-glmnet=5.0            # cv.glmnet, gaussian and binomial
+  - r-bigmemory=4.6.6       # the file-backed design biglasso reads
+  - r-biglasso=1.6.1        # cv.biglasso
+  - r-hdm=0.3.2             # rlasso, rlassoEffect

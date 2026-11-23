@@ -207,10 +207,11 @@ def stability_selection_stream(fml: str, data: Any, *, cutoff: float = 0.75,
     n_shards : int, default 20
         The pieces the rows are split into in the pass (an even number); each
         half-sample is half of them. By row, or by `fold_by`'s groups.
-    l1_ratio, groups, unpenalized, weights, weights_type, fold_by, seed,
-    standardize, n_lambdas, lambda_min_ratio, tol
+    l1_ratio, groups, unpenalized, weights, weights_type, fold_by
         As for `lasso_stream`. Unpenalized covariates are always kept and are
         not candidates; with `groups`, the candidates are the groups.
+    seed, standardize, n_lambdas, lambda_min_ratio, tol
+        As for `lasso_stream`.
     n_threads : int, optional
         Threads for the subsamples' fits.
     **options

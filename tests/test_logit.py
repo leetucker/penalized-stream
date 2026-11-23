@@ -170,7 +170,7 @@ def test_errors(workdir):
         lasso_logit_stream(f"y ~ {rhs} | g", df, fold_by="g", workdir=workdir)
     with pytest.raises(ValueError, match="at most one fixed effect"):
         lasso_logit_stream(f"y ~ {rhs} | g + x1", df, workdir=workdir)
-    with pytest.raises(ValueError, match="0 or 1"):
+    with pytest.raises(ValueError, match="0s and 1s"):
         lasso_logit_stream(f"x0 ~ {rhs}", df.drop("x0").with_columns(x0=pl.col("x1")),
                            workdir=workdir)
     with pytest.raises(ValueError, match="l1_ratio=1"):

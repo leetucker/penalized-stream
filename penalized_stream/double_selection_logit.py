@@ -11,8 +11,8 @@ selects.
    selects controls I2; the weighting is what makes the selection target
    the controls that matter for the logit's score.
 3. The logit of y on the treatments and the union of I1 and every I2 (and
-   the always-included controls) gives the estimates, with logit-stream's
-   standard errors.
+   the always-included controls) gives the estimates, with hdfe-stream's
+   (`feglm_stream`) standard errors.
 
 Steps 1 and 2 use the plug-in penalties by default: hdm's rlassologit's for
 the logit (c = 1.1, gamma = 0.1 / log n), and for the weighted lasso the
@@ -22,14 +22,18 @@ rlassologitEffect, the treatment is not penalized in step 1, the weighted
 lasso's intercept (or fixed effect) is weighted too, and the final step is
 the logit's own inference.
 
-The rows are stored once (logit-stream's pass 0); the lasso logit is a few
-reads of them, the weighted lasso's cross-products come from one more (the
-information at step 1's refit, with the effects profiled out), and its
-loadings from a copy of its weighted rows. The final logit is
-`logit_stream.logit_stream`, so its result reports and exports as any other.
+The rows are stored once (hdfe-stream's `core.newton` pass 0); the lasso
+logit is a few reads of them, the weighted lasso's cross-products come from
+one more (the information at step 1's refit, with the effects profiled out),
+and its loadings from a copy of its weighted rows. The final logit is
+hdfe-stream's `feglm_stream`, so its result reports and exports as any other.
 """
 
 from __future__ import annotations
+
+# the options that go to the final logit (`feglm_stream`)
+_FINAL_OPTIONS = ("workdir", "polars_engine", "max_memory_gb", "memory_reserve", "verbose",
+                  "logger")
 
 import tempfile
 from dataclasses import dataclass, field
@@ -144,20 +148,21 @@ def double_selection_logit_stream(fml: str, data: Any, *, controls: str, unpenal
         or a value (for both the lasso logit and the weighted lassos, on their
         own scales). Cross-validation is not available here.
     vcov : default "hetero"
-        The final logit's vcov, as for `logit_stream`.
+        The final logit's vcov, as for `hdfe_stream.feglm_stream`.
     weights, weights_type, standardize, tol
         As for `lasso_logit_stream`.
     rigorous_options : dict, optional
         ``c`` and ``gamma`` of the lasso logit's plug-in penalty.
     **options
-        logit-stream's options (``workdir``, ``verbose``, ...) and ``n_threads``.
+        Options for the stored rows (``workdir``, ``verbose``, ...) and
+        ``n_threads``.
 
     Returns
     -------
-    logit_stream.BinaryLogitResult
+    hdfe_stream.HDFEResult
         The final logit, with ``double_selection`` (a `DoubleSelection`).
     """
-    from logit_stream import logit_stream
+    from hdfe_stream import feglm_stream
 
     from ._rigorous import rigorous_penalty
 
@@ -257,10 +262,10 @@ def double_selection_logit_stream(fml: str, data: Any, *, controls: str, unpenal
             [all_exprs[nm].cast(pl.Float64).alias(alias[nm]) for nm in terms])
         ffml = f"{spec.dep} ~ " + " + ".join(alias[nm] for nm in terms) + \
             (f" | {spec.fe}" if spec.fe else "")
-        lopts = {k: v for k, v in options.items() if k in _logit.LOGIT_OPTIONS}
+        lopts = {k: v for k, v in options.items() if k in _FINAL_OPTIONS}
         lopts.setdefault("verbose", False)
-        result = logit_stream(ffml, final, vcov=vcov, weights=weights, weights_type=weights_type,
-                              **lopts)
+        result = feglm_stream(ffml, final, "logit", vcov=vcov, weights=weights,
+                              weights_type=weights_type, **lopts)
     back = {v: k for k, v in alias.items()}
     result.coefnames = [back.get(c, c) for c in result.coefnames]
     result.fml = fml

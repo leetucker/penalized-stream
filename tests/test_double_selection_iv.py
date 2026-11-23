@@ -237,6 +237,13 @@ def test_behavior_and_errors(workdir):
     with pytest.raises(ValueError, match="both controls and instruments"):
         double_selection_iv_stream(f"y ~ 1 + [d ~ {zs}]", df, controls=controls + " + z0",
                                    workdir=workdir)
+    # instruments that are factors, and their interactions, as written
+    q = np.random.default_rng(6).integers(0, 4, len(df))
+    fac = df.with_columns(q=pl.Series(q), d=pl.col("d") + 0.8 * pl.Series(q == 2) * 1.0)
+    ff = double_selection_iv_stream("y ~ 1 + [d ~ C(q) + C(q):x0]", fac, controls=controls,
+                                    workdir=workdir, verbose=False)
+    assert ff.double_selection.instruments[:3] == ["C(q)[T.1]", "C(q)[T.2]", "C(q)[T.3]"]
+    assert ff.is_iv and "d" in ff.coefnames
     weak = df.with_columns([pl.Series(f"z{j}", np.random.default_rng(j).standard_normal(
         len(df))) for j in range(3)])
     with pytest.raises(ValueError, match="selected no instrument"):

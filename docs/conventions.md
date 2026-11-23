@@ -121,5 +121,5 @@ group effects among the parameters.
 The plug-in penalty is hdm's `rlassologit`: hdm's `lambda0 = c/2 sqrt(n)
 qnorm(1 - gamma / (2p))` is `penalty = lambda0 / (2n)` here, with c = 1.1
 and gamma = 0.1 / log n. hdm's own default is c = 0.5 when `post = FALSE`.
-Selected coefficients are the lasso's; refit them with `logit_stream` for
-post-lasso estimates.
+Selected coefficients are the lasso's; refit them with hdfe-stream's
+`feglm_stream` for post-lasso estimates.

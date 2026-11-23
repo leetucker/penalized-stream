@@ -28,10 +28,10 @@ classifiers = [
 requires-python = ">=3.10"
 dependencies = [
     # formula compilation, the fixed-effect partialling and the result base classes
-    # (hdfe_stream.core's stable names); 0.12.0: core.crossprod
-    "hdfe-stream[formula]>=0.12.0",
-    # the penalized logit's stored rows and Newton passes (logit_stream.core)
-    "logit-stream>=0.6.0",
+    # (hdfe_stream.core's stable names); 0.12.0: core.crossprod; 0.12.1: its
+    # memory with designs of thousands of columns
+    # with the penalized GLMs' stored rows and Newton passes (hdfe_stream.core.newton)
+    "hdfe-stream[formula]>=0.13.0",
     "stream-limits>=0.3.0",
     "polars>=1.37,!=1.41.*",    # 1.41 panics in streaming joins of wide frames
     "numpy>=2.0",

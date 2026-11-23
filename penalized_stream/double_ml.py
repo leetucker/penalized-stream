@@ -46,8 +46,10 @@ class DoubleMLResult(RegressionResult):
     (`summary`, `tidy`, `confint`, `wald_test`; `etable` through
     hdfe_stream.etable).
 
-    Attributes beyond `RegressionResult`'s
-    --------------------------------------
+    Beyond `RegressionResult`'s attributes:
+
+    Attributes
+    ----------
     controls : list of str
     n_folds, n_repeats : int
     penalty : str or float
