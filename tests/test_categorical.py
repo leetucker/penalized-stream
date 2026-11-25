@@ -133,7 +133,8 @@ def test_multinomial_cv_path_matches_glmnet(run_r, workdir):
     np.testing.assert_allclose(fit.cv_mean, cv["cvm"], rtol=1e-7)
     np.testing.assert_allclose(fit.cv_se, cv["cvsd"], rtol=1e-6)
     assert fit.penalty_rule == "lambda_min"
-    assert fit.diagnostics["passes"] < 4 * len(fit.lambdas)
+    # a few reads per penalty (most without the information), shared by the six models
+    assert fit.diagnostics["passes"] < 6 * len(fit.lambdas)
 
 
 def test_multinomial_fixed_effect_matches_glmnet_with_dummies(run_r, workdir):

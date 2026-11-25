@@ -64,6 +64,20 @@ from ._logit import LOGIT_OPTIONS, _criteria
 from ._solver import enet_path
 
 MODELS = ("multinomial", "ordered")
+# the largest change in a group effect a step starts from (see `_Path.solve`)
+MAX_EFFECT_STEP = 5.0
+# the steps a model's information serves before it is formed again (see
+# `_Path.solve`)
+MAX_STALE = 3
+# whether the path stops early as glmnet's does (glmnet.control's fdev, devmax
+# and mnlam; off: the path has n_lambdas penalties): once the full-sample fit
+# explains this share of the null deviance, or its share grows by less than
+# this fraction of itself from one penalty to the next, after at least this
+# many penalties
+STOP_EARLY = False
+PATH_DEVIANCE_MAX = 0.999
+PATH_DEVIANCE_CHANGE = 1e-5
+PATH_MIN_LAMBDAS = 5
 
 
 def _logit_stream_core():
@@ -441,7 +455,10 @@ class _Path:
         self.s = np.where(layout.col[None, :] >= 0, sd[:, cu], 1.0)          # (M, U)
         # the intercept's and the unpenalized covariates' factors are zero
         self.pf = np.where(layout.col >= 0, self.pf_cols[cu], 0.0)
-        self.cur = [None] * M         # (NewtonMoments, index, columns) at each model's point
+        self.cur = [None] * M         # (NewtonMoments, index, None): the gradient at the point
+        self.info = [None] * M        # (NewtonMoments, index, columns): the information used
+        self.n_stale = [0] * M        # the steps it has served
+        self.need = [False] * M       # form it again before the next step
         self.passes = 0
 
     # ------------------------------------------------------------ pieces
@@ -489,11 +506,12 @@ class _Path:
     def step(self, m, lam, cols):
         """The penalized Newton step of model m on the columns `cols` (the
         others held): (du over all coordinates, da, criterion)."""
-        mom, i, _ = self.cur[m]
+        mom, i, _ = self.info[m]
+        gsrc = self.cur[m][:2]
         params = np.asarray(mom.parameters)
         E = self.lay.coords(cols)
         Tb = self.lay.block(params, E)                           # (|params|, |E|)
-        C, g = mom.profiled(i)
+        C, g = mom.profiled(i, gradient=gsrc)
         Cu, gu = Tb.T @ C @ Tb, Tb.T @ g
         s = self.s[m, E]
         W = self.W[m]
@@ -517,7 +535,7 @@ class _Path:
         da = None
         crit = float(np.max(np.diag(Cs) * (new - bs) ** 2, initial=0.0))
         if self.fe:
-            da = mom.effects_step(Tb @ du[E], i)
+            da = mom.effects_step(Tb @ du[E], i, gradient=gsrc)
             da = np.where(np.isfinite(self.a[m]), da, 0.0)
             D = np.einsum("gjj->gj", mom.effects_information[i]) / W
             crit = max(crit, float(np.max(D * da ** 2, initial=0.0)))
@@ -529,28 +547,51 @@ class _Path:
             return
         mom = self._pass(ms, self.u[ms], self._effects(ms), cols, information)
         for i, m in enumerate(ms):
-            self.cur[m] = (mom, i, frozenset(int(c) for c in cols) if information else None)
+            self.cur[m] = (mom, i, None)
+            if information:
+                self.info[m] = (mom, i, frozenset(int(c) for c in cols))
+                self.n_stale[m] = 0
+                self.need[m] = False
 
     def _feasible(self, U_):
         if self.ld.model != "ordered":
             return True
         return self.ld.feasible(self.lay.theta(U_))
 
+    def _stale(self, m, want):
+        return (self.info[m] is None or not want <= self.info[m][2] or self.need[m]
+                or self.n_stale[m] >= MAX_STALE)
+
     def solve(self, lam, cols, ms):
-        """Models `ms` to convergence at `lam` on the design columns `cols`
-        (whose information the passes form)."""
+        """Models `ms` to convergence at `lam` on the design columns `cols`.
+
+        A step is the Newton step from the model's last information and the
+        gradient at its current point. The information, which changes little
+        from step to step (and from penalty to penalty, from the warm
+        starts), is formed again only when the columns grow, after a step that
+        had to be shortened, or after MAX_STALE steps; the line search's
+        passes are without it, which costs far less (the gradient's sums
+        against the information's). The solution is the same: convergence and
+        the optimality conditions are the gradient's."""
         cols = np.asarray(sorted(cols), dtype=np.int64)
         want = frozenset(int(c) for c in cols)
-        stale = [m for m in ms if self.cur[m] is None or self.cur[m][2] is None
-                 or not want <= self.cur[m][2]]
-        self.refresh(stale, cols)
         todo = list(ms)
         outer = dict.fromkeys(ms, 0)
         while todo:
+            self.refresh([m for m in todo if self._stale(m, want)], cols)
             plan = {}
             for m in todo:
                 du, da, crit = self.step(m, lam, cols)
-                plan[m] = [du, da, crit, 1.0, self.objective(m, lam)]
+                # a trust region for the group effects: a group of a few rows far
+                # in the tail of the distribution has almost no information,
+                # and its Newton step can be enormous; start where no effect
+                # moves by more than MAX_EFFECT_STEP (the direction is kept)
+                t0 = 1.0
+                if da is not None:
+                    big = float(np.max(np.abs(da), initial=0.0))
+                    if big > MAX_EFFECT_STEP:
+                        t0 = MAX_EFFECT_STEP / big
+                plan[m] = [du, da, crit, t0, self.objective(m, lam), t0]
             pending = list(todo)
             done = []
             while pending:
@@ -562,27 +603,36 @@ class _Path:
                 U_ = np.array([self.u[m] + plan[m][3] * plan[m][0] for m in pending])
                 A = (np.array([self.a[m] + plan[m][3] * plan[m][1] for m in pending])
                      if self.fe else None)
-                mom = self._pass(pending, U_, A, cols)
+                mom = self._pass(pending, U_, A, cols, information=False)
                 nxt = []
                 for i, m in enumerate(pending):
                     obj = self.objective(m, lam, mom, i, U_[i])
                     t = plan[m][3]
+                    # the halvings since the step's start (the convergence tests
+                    # are of the full step, crit, halved; a trust region's
+                    # shorter start is not convergence)
+                    h = t / plan[m][5]
                     if not np.isfinite(obj):
                         # a row at probability zero: always a shorter step
-                        if t < 2.0 ** -30:
+                        if h < 2.0 ** -30:
                             raise FloatingPointError(
                                 "the penalized fit reached only points that give some row "
                                 "probability zero")
                         plan[m][3] = t / 2.0
                         nxt.append(m)
                     elif (obj <= plan[m][4] + 1e-12 * (1.0 + abs(plan[m][4]))
-                            or plan[m][2] * t * t < self.tol or t < 2.0 ** -10):
+                            or (plan[m][2] * h * h < self.tol and plan[m][5] == 1.0)
+                            or h < 2.0 ** -10):
                         self.u[m] = U_[i]
                         if self.fe:
                             self.a[m] = A[i]
-                        self.cur[m] = (mom, i, want)
+                        self.cur[m] = (mom, i, None)
+                        self.n_stale[m] += 1
+                        if h < 1.0 or plan[m][5] < 1.0:
+                            self.need[m] = True
                         outer[m] += 1
-                        if plan[m][2] * t * t < self.tol or outer[m] >= self.max_outer:
+                        if ((plan[m][2] * h * h < self.tol and plan[m][5] == 1.0)
+                                or outer[m] >= self.max_outer):
                             done.append(m)
                     else:
                         plan[m][3] = t / 2.0
@@ -590,6 +640,16 @@ class _Path:
                 pending = nxt
             todo = [m for m in todo if m not in done]
         return {m: outer[m] for m in ms}
+
+    def split_loglik(self, m):
+        """Model m's log-likelihood on each split (S,), at its point."""
+        mom, i, _ = self.cur[m]
+        return mom.loglik[i]
+
+    def df_information(self, cols):
+        """(NewtonMoments, index) with the full-sample model's information
+        over `cols` (the elastic net's degrees of freedom)."""
+        return self.info[0][:2]
 
     def scores(self, m):
         """|d objective / d u| per standardized coordinate, at model m's point."""
@@ -640,7 +700,7 @@ def fit_path(model: CategoricalModel, *, l1_ratio, penalty, n_lambdas, lambda_mi
     st.refresh([0], allc)
     if M > 1:
         st.refresh(list(range(1, M)), allc, information=False)
-    mom0, i0, _ = st.cur[0]
+    mom0, i0, _ = st.info[0]
     C0, _ = mom0.profiled(i0)
     params0 = np.asarray(mom0.parameters)
     pc = np.asarray(ld.parameter_columns)[params0]
@@ -668,6 +728,7 @@ def fit_path(model: CategoricalModel, *, l1_ratio, penalty, n_lambdas, lambda_mi
     pen = st.usable_u & (st.pf > 0)
     if not pen.any():
         raise ValueError("there is no penalized covariate with variation")
+    null_dev = -2.0 * float(st.split_loglik(0).sum())
     tops = []
     for m in range(M):
         if st.cur[m] is None:
@@ -692,6 +753,8 @@ def fit_path(model: CategoricalModel, *, l1_ratio, penalty, n_lambdas, lambda_mi
         ratio = lambda_min_ratio if lambda_min_ratio is not None else (
             1e-4 if ld.n_obs > n_pen else 1e-2)
         lambdas = top * np.geomspace(1.0, ratio, n_lambdas)
+    early_stop = STOP_EARLY and not (isinstance(penalty, (int, float))
+                                     and not isinstance(penalty, bool))
     L = len(lambdas)
     U = lay.U
     upath = np.zeros((L, U))
@@ -741,9 +804,18 @@ def fit_path(model: CategoricalModel, *, l1_ratio, penalty, n_lambdas, lambda_mi
         if eff is not None:
             eff[li] = st.a[0]
         for m in range(M):
-            mm, ii, _ = st.cur[m]
-            ll[li, m] = mm.loglik[ii]
+            ll[li, m] = st.split_loglik(m)
         df[li] = _df(st, lay, lam, l1_ratio, grouped)
+        if early_stop and null_dev > 0:
+            share = 1.0 - (-2.0 * ll[li, 0].sum()) / null_dev
+            before = 1.0 - (-2.0 * ll[li - 1, 0].sum()) / null_dev if li else 0.0
+            if li + 1 >= PATH_MIN_LAMBDAS and (share >= PATH_DEVIANCE_MAX
+                                               or share - before < PATH_DEVIANCE_CHANGE * share):
+                L = li + 1
+                lambdas, upath, ll, df = lambdas[:L], upath[:L], ll[:L], df[:L]
+                if eff is not None:
+                    eff = eff[:L]
+                break
     effects = st.a[0].copy() if st.fe else None
     m2ll = -2.0 * ll[:, 0].sum(axis=1)
     N = ld.n_obs if model.weights_type != "fweights" else ld.weight_sum
@@ -785,7 +857,7 @@ def _df(st, lay, lam, l1_ratio, grouped=False):
             n = int(np.sum(lay.col[act] == c))
             total += min(n, lay.J - 1) if lay.sym[act][lay.col[act] == c].any() else n
         return float(total)
-    mom, i, _ = st.cur[0]
+    mom, i = st.df_information(np.unique(lay.col[act]))
     params = np.asarray(mom.parameters)
     E = np.intersect1d(lay.coords(np.unique(lay.col[act])), act)
     Tb = lay.block(params, E)
