@@ -70,7 +70,7 @@ def _design(df, k, fe):
 
 
 def _glmnet(run_r, workdir, df, k, lambdas, *, fe=False, foldid=None, alpha=1.0,
-            standardize=True, weights=False):
+            standardize=True, weights=False, grouped=False):
     """glmnet's multinomial path at `lambdas`: (B (L, J, k), a0 (L, J) or the
     dummies' coefficients (L, J, G), cv)."""
     X = _design(df, k, fe)
@@ -83,7 +83,8 @@ def _glmnet(run_r, workdir, df, k, lambdas, *, fe=False, foldid=None, alpha=1.0,
     if foldid is not None:
         np.savetxt(workdir / "fold.csv", foldid + 1, fmt="%d")
     pf = f"c(rep(0, {p - k}), rep(1, {k}))" if fe else "rep(1, ncol(X))"
-    args = (f"family = 'multinomial', type.multinomial = 'ungrouped', lambda = lam, "
+    kind = "grouped" if grouped else "ungrouped"
+    args = (f"family = 'multinomial', type.multinomial = '{kind}', lambda = lam, "
             f"alpha = {alpha}, standardize = {'TRUE' if standardize else 'FALSE'}, "
             f"intercept = {'FALSE' if fe else 'TRUE'}, penalty.factor = {pf}, "
             "thresh = 1e-14, maxit = 1e7" + (", weights = w" if weights else ""))
@@ -164,6 +165,37 @@ def test_multinomial_weights_and_elastic_net_match_glmnet(run_r, workdir):
     B, _, _ = _glmnet(run_r, workdir, df, K, en.lambdas, alpha=0.5)
     np.testing.assert_allclose(_ours(en)[0], B, atol=1e-6)
     assert en.method == "Elastic net multinomial logit" and en.penalty_rule == "aic"
+
+
+def test_grouped_matches_glmnet(run_r, workdir):
+    df, rhs = _data(seed=12)
+    fit = lasso_mlogit_stream(f"ym ~ {rhs}", df, grouped=True, workdir=workdir, **TIGHT)
+    foldid = fold_of(np.arange(len(df), dtype=np.uint64), 5, 0)
+    B, _, cv = _glmnet(run_r, workdir, df, K, fit.lambdas, foldid=foldid, grouped=True)
+    ours, _ = _ours(fit)
+    np.testing.assert_allclose(ours, B, atol=1e-6)
+    np.testing.assert_allclose(fit.cv_mean, cv["cvm"], rtol=1e-7)
+    # a covariate is in for every level or none, and its coefficients sum to zero
+    nz = ours != 0
+    assert (nz.all(axis=1) | ~nz.any(axis=1)).all()
+    assert np.abs(ours.sum(axis=1)).max() < 1e-10
+    assert fit.method == "Lasso multinomial logit (grouped)"
+
+
+def test_grouped_weights_elastic_net_and_fixed_effect_match_glmnet(run_r, workdir):
+    df, rhs = _data(seed=13)
+    en = elastic_net_mlogit_stream(f"ym ~ {rhs}", df, l1_ratio=0.4, grouped=True,
+                                   weights="w", penalty="bic", n_lambdas=30,
+                                   workdir=workdir, **TIGHT)
+    B, _, _ = _glmnet(run_r, workdir, df, K, en.lambdas, alpha=0.4, weights=True,
+                      grouped=True)
+    np.testing.assert_allclose(_ours(en)[0], B, atol=1e-6)
+    df, rhs = _data(n=3000, seed=14, n_groups=12)
+    fe = lasso_mlogit_stream(f"ym ~ {rhs} | g", df, grouped=True, penalty="aic",
+                             n_lambdas=30, standardize=False, workdir=workdir, **TIGHT)
+    B, _, _ = _glmnet(run_r, workdir, df, K, fe.lambdas, fe=True, standardize=False,
+                      grouped=True)
+    np.testing.assert_allclose(_ours(fe)[0], B, atol=1e-6)
 
 
 def _ordinalnet(run_r, workdir, df, k, lambdas, *, link="logit", fe=False, alpha=1.0,
@@ -274,6 +306,8 @@ def test_errors(workdir):
         lasso_mlogit_stream(f"ym ~ {rhs} | g", df, fold_by="g", workdir=workdir)
     with pytest.raises(ValueError, match="at most one fixed effect"):
         lasso_ologit_stream(f"yo ~ {rhs} | g + x1", df, workdir=workdir)
+    with pytest.raises(TypeError, match="grouped"):
+        lasso_ologit_stream(f"yo ~ {rhs}", df, grouped=True, workdir=workdir)
     with pytest.raises(ValueError, match="plug-in penalty"):
         lasso_ologit_stream(f"yo ~ {rhs}", df, penalty="rigorous", workdir=workdir)
 

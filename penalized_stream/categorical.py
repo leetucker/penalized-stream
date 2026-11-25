@@ -45,6 +45,10 @@ class PenalizedCategoricalResult(PenalizedResult):
         ``"multinomial"`` or ``"ordered"``.
     link : str
         ``"logit"`` or ``"probit"`` (the ordered model's).
+    grouped : bool
+        Whether the multinomial logit's penalty is grouped: each covariate's
+        coefficients for every level enter or leave together (then they are
+        unique and sum to zero over the levels).
     levels : list
         The outcome's levels, in order.
     intercept_path : numpy.ndarray
@@ -70,6 +74,7 @@ class PenalizedCategoricalResult(PenalizedResult):
 
     model: str = "multinomial"
     link: str = "logit"
+    grouped: bool = False
     levels: Any = None
     covariates: Any = None
     cutnames: Any = None
@@ -86,6 +91,8 @@ class PenalizedCategoricalResult(PenalizedResult):
     def method(self) -> str:
         kind = ("multinomial logit" if self.model == "multinomial"
                 else f"ordered {self.link}")
+        if self.grouped:
+            kind += " (grouped)"
         return ("Lasso " if self.l1_ratio == 1.0 else "Elastic net ") + kind
 
     # ------------------------------------------------------- coefficients
@@ -265,7 +272,7 @@ def _report(model, path):
 
 def _run(fml, data, *, kind, link, levels, l1_ratio, penalty, unpenalized, weights,
          weights_type, n_folds, fold_by, seed, n_lambdas, lambda_min_ratio, standardize, tol,
-         options):
+         options, grouped=False):
     if not 0.0 <= l1_ratio <= 1.0:
         raise ValueError("l1_ratio must be between 0 and 1")
     needs_cv = penalty in _fit.CV_RULES
@@ -294,7 +301,7 @@ def _run(fml, data, *, kind, link, levels, l1_ratio, penalty, unpenalized, weigh
                                          n_lambdas=n_lambdas,
                                          lambda_min_ratio=lambda_min_ratio,
                                          standardize=standardize, tol=tol, cv=needs_cv,
-                                         keep_effects_path=keep_eff)
+                                         keep_effects_path=keep_eff, grouped=grouped)
             index, rule = _fit.choose(path, penalty)
             effects = path.effects
             if ld.fe is not None:
@@ -305,7 +312,8 @@ def _run(fml, data, *, kind, link, levels, l1_ratio, penalty, unpenalized, weigh
                     again = _categorical.fit_path(model, l1_ratio=l1_ratio,
                                                   penalty=float(path.lambdas[index]),
                                                   n_lambdas=n_lambdas, lambda_min_ratio=None,
-                                                  standardize=standardize, tol=tol, cv=False)
+                                                  standardize=standardize, tol=tol, cv=False,
+                                                  grouped=grouped)
                     effects = again.effects
                     info["effects_refit_passes"] = again.timings["passes"]
                 if kind == "ordered":
@@ -325,7 +333,8 @@ def _run(fml, data, *, kind, link, levels, l1_ratio, penalty, unpenalized, weigh
         n_obs=ld.n_obs, k_fe=ld.n_groups if model.fe else 0,
         n_levels={model.fe[0]: ld.n_groups} if model.fe else {}, dropped=path.dropped,
         weights=weights, weights_type=weights_type, diagnostics=diag, _exprs=model.exprs,
-        model=kind, link=link, levels=list(ld.levels), covariates=list(model.names),
+        model=kind, link=link, grouped=bool(grouped), levels=list(ld.levels),
+        covariates=list(model.names),
         cutnames=cutnames, cutpoints_path=cuts, effects=effects, fe_levels=ld.fe_levels,
         deviance=path.deviance, cv_folds=path.cv_folds, _source=data)
 
@@ -425,6 +434,15 @@ def _doc(d, form):
                        fold_infinite=d["fold_infinite"], levels=d["levels"])
 
 
+_GROUPED = """    grouped : bool, default False
+        glmnet's ``type.multinomial = "grouped"``: penalize each covariate's
+        coefficients for all the levels by their norm, so that the covariate
+        enters or leaves every level's equation together (its coefficients
+        are then unique, and sum to zero over the levels). The default
+        penalizes each coefficient on its own (glmnet's ``"ungrouped"``).
+"""
+
+
 def _lasso(kind, link):
     def fit(fml: str, data: Any, *, penalty: str | float = "cv", levels=None,
             unpenalized=None, weights=None, weights_type: str = "aweights", n_folds: int = 5,
@@ -436,10 +454,24 @@ def _lasso(kind, link):
                     weights_type=weights_type, n_folds=n_folds, fold_by=fold_by, seed=seed,
                     n_lambdas=n_lambdas, lambda_min_ratio=lambda_min_ratio,
                     standardize=standardize, tol=tol, options=options)
+
+    def fit_mlogit(fml: str, data: Any, *, penalty: str | float = "cv", grouped: bool = False,
+                   levels=None, unpenalized=None, weights=None,
+                   weights_type: str = "aweights", n_folds: int = 5,
+                   fold_by: str | None = None, seed: int = 0, n_lambdas: int = 100,
+                   lambda_min_ratio: float | None = None, standardize: bool = True,
+                   tol: float = 1e-7, **options) -> PenalizedCategoricalResult:
+        return _run(fml, data, kind=kind, link=link, levels=levels, l1_ratio=1.0,
+                    penalty=penalty, unpenalized=unpenalized, weights=weights,
+                    weights_type=weights_type, n_folds=n_folds, fold_by=fold_by, seed=seed,
+                    n_lambdas=n_lambdas, lambda_min_ratio=lambda_min_ratio,
+                    standardize=standardize, tol=tol, options=options, grouped=grouped)
     d = _KIND_DOC[(kind, link)]
+    if kind == "multinomial":
+        fit = fit_mlogit
     fit.__name__ = fit.__qualname__ = f"lasso_{d['fn']}_stream"
     fit.__doc__ = (f"The lasso {d['name']}: an L1 penalty on the covariates.\n"
-                   + _doc(d, "sum |b|"))
+                   + _doc(d, "sum |b|") + (_GROUPED if kind == "multinomial" else ""))
     return fit
 
 
@@ -455,13 +487,28 @@ def _elastic_net(kind, link):
                     weights_type=weights_type, n_folds=n_folds, fold_by=fold_by, seed=seed,
                     n_lambdas=n_lambdas, lambda_min_ratio=lambda_min_ratio,
                     standardize=standardize, tol=tol, options=options)
+
+    def fit_mlogit(fml: str, data: Any, *, l1_ratio: float = 0.5,
+                   penalty: str | float = "cv", grouped: bool = False, levels=None,
+                   unpenalized=None, weights=None, weights_type: str = "aweights",
+                   n_folds: int = 5, fold_by: str | None = None, seed: int = 0,
+                   n_lambdas: int = 100, lambda_min_ratio: float | None = None,
+                   standardize: bool = True, tol: float = 1e-7,
+                   **options) -> PenalizedCategoricalResult:
+        return _run(fml, data, kind=kind, link=link, levels=levels, l1_ratio=float(l1_ratio),
+                    penalty=penalty, unpenalized=unpenalized, weights=weights,
+                    weights_type=weights_type, n_folds=n_folds, fold_by=fold_by, seed=seed,
+                    n_lambdas=n_lambdas, lambda_min_ratio=lambda_min_ratio,
+                    standardize=standardize, tol=tol, options=options, grouped=grouped)
     d = _KIND_DOC[(kind, link)]
+    if kind == "multinomial":
+        fit = fit_mlogit
     fit.__name__ = fit.__qualname__ = f"elastic_net_{d['fn']}_stream"
     fit.__doc__ = (f"The elastic-net {d['name']}: a mix of L1 and L2 penalties.\n"
                    + _doc(d, "sum (l1_ratio |b| + (1 - l1_ratio)/2 b^2)")
                    + """    l1_ratio : float, default 0.5
         The L1 share of the penalty (glmnet's alpha): 1 is the lasso.
-""")
+""" + (_GROUPED if kind == "multinomial" else ""))
     return fit
 
 

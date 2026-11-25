@@ -33,6 +33,19 @@ covariate) keeps each pass's information to the covariates that can be
 active, with the optimality conditions checked on the full gradient. A step
 that raises the objective, or for the ordered model puts the cutpoints out of
 order, is halved.
+
+The grouped multinomial penalty (glmnet's ``type.multinomial = "grouped"``)
+replaces each covariate's sum over levels by the norm of its J coefficients,
+
+    lam * sum_c pf_c (l1 ||u_c|| + (1 - l1)/2 ||u_c||^2)
+
+so that a covariate enters or leaves every level's equation at once. The step
+then minimizes the quadratic plus this penalty by block coordinate descent
+(`_group_cd`), each covariate's block solved exactly: its J x J block of the
+quadratic is not orthonormal, so the update is found from the block's
+eigendecomposition and a one-dimensional search for the block's norm. The
+penalty is strictly convex in a shift common to the levels, so the grouped
+coefficients are unique and sum to zero over the levels.
 """
 
 from __future__ import annotations
@@ -41,6 +54,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+import numba as nb
 import numpy as np
 from hdfe_stream.core.utils import as_lazy
 
@@ -232,6 +246,116 @@ class _Layout:
 
 
 # --------------------------------------------------------------------------
+# block coordinate descent for the grouped penalty
+# --------------------------------------------------------------------------
+
+@nb.njit(cache=True)
+def _block_norm(rt, d, ridge, a, upper):
+    """t > 0 with ||b(t)|| = t, b_i(t) = rt_i / (d_i + ridge + a / t): the
+    norm of the block's minimizer (bisection; ||b(t)|| - t is decreasing)."""
+    lo, hi = 0.0, upper
+    for _ in range(200):
+        t = 0.5 * (lo + hi)
+        q = 0.0
+        for i in range(rt.shape[0]):
+            den = d[i] + ridge + a / t
+            q += (rt[i] / den) ** 2
+        if np.sqrt(q) > t:
+            lo = t
+        else:
+            hi = t
+        if hi - lo <= 1e-15 * hi:
+            break
+    return 0.5 * (lo + hi)
+
+
+@nb.njit(cache=True)
+def _group_cd(C, c, b0, starts, pf, lam, l1, Q, D, tol, max_sweeps):
+    """min_b 1/2 b'Cb - c'b + lam sum_g pf_g (l1 ||b_g|| + (1 - l1)/2 ||b_g||^2)
+    by exact block updates, the blocks contiguous (`starts`); a block with
+    pf_g = 0 is unpenalized (solved by its eigendecomposition, Q[g], D[g]).
+    Converges when every C_jj d_j^2 is below `tol`."""
+    n = C.shape[0]
+    ng = starts.shape[0] - 1
+    b = b0.copy()
+    grad = c - C @ b
+    for _ in range(max_sweeps):
+        dmax = 0.0
+        for gi in range(ng):
+            lo, hi = starts[gi], starts[gi + 1]
+            m = hi - lo
+            r = np.empty(m)
+            for i in range(m):
+                acc = grad[lo + i]
+                for j in range(m):
+                    acc += C[lo + i, lo + j] * b[lo + j]
+                r[i] = acc
+            q = Q[gi, :m, :m]
+            d = D[gi, :m]
+            rt = q.T @ r
+            new = np.zeros(m)
+            if pf[gi] == 0.0:
+                for i in range(m):
+                    if d[i] > 1e-12 * (1.0 + abs(d[m - 1])):
+                        new += q[:, i] * (rt[i] / d[i])
+            else:
+                a = lam * l1 * pf[gi]
+                ridge = lam * (1.0 - l1) * pf[gi]
+                rn = np.sqrt(np.sum(r * r))
+                if rn > a:
+                    # drop the directions the block cannot move in (a common
+                    # shift of the levels, whose gradient is zero)
+                    dmin = 1e300
+                    for i in range(m):
+                        if d[i] + ridge > 1e-12 * (1.0 + abs(d[m - 1])) and d[i] + ridge < dmin:
+                            dmin = d[i] + ridge
+                    t = _block_norm(rt, d, ridge, a, rn / dmin + 1e-300)
+                    for i in range(m):
+                        den = d[i] + ridge + a / t
+                        if d[i] + ridge > 1e-12 * (1.0 + abs(d[m - 1])):
+                            new += q[:, i] * (rt[i] / den)
+            for i in range(m):
+                delta = new[i] - b[lo + i]
+                if delta != 0.0:
+                    for j in range(n):
+                        grad[j] -= C[j, lo + i] * delta
+                    b[lo + i] = new[i]
+                    v = C[lo + i, lo + i] * delta * delta
+                    if v > dmax:
+                        dmax = v
+        if dmax < tol:
+            break
+    return b
+
+
+def _group_step(Cs, gs, bs, groups, pf_g, lam, l1, tol):
+    """The grouped penalty's step: the coordinates ordered by group (`groups`,
+    one id per coordinate), solved by `_group_cd`; returns the new values in
+    the coordinates' own order."""
+    order = np.argsort(groups, kind="stable")
+    gid = groups[order]
+    starts = np.r_[0, np.flatnonzero(np.diff(gid)) + 1, len(gid)].astype(np.int64)
+    ng = len(starts) - 1
+    C = np.ascontiguousarray(Cs[np.ix_(order, order)])
+    width = int(np.max(np.diff(starts)))
+    Q = np.zeros((ng, width, width))
+    D = np.zeros((ng, width))
+    pfs = np.zeros(ng)
+    for i in range(ng):
+        lo, hi = starts[i], starts[i + 1]
+        d, q = np.linalg.eigh(C[lo:hi, lo:hi])
+        D[i, :hi - lo] = np.maximum(d, 0.0)
+        Q[i, :hi - lo, :hi - lo] = q
+        pfs[i] = pf_g[gid[lo]]
+    b0 = np.ascontiguousarray(bs[order])
+    new = _group_cd(C, np.ascontiguousarray(C @ b0 + gs[order]), b0, starts, pfs, lam, l1, Q,
+                    D, tol, 100_000)
+    out = np.empty_like(new)
+    out[order] = new
+    return out
+
+
+# --------------------------------------------------------------------------
 # the path
 # --------------------------------------------------------------------------
 
@@ -257,9 +381,10 @@ class _Path:
     """The state of the models along the path (see the module docstring)."""
 
     def __init__(self, model: CategoricalModel, layout: _Layout, *, pf, l1_ratio, standardize,
-                 tol, cv, max_outer):
+                 tol, cv, max_outer, grouped=False):
         ld = model.ld
         self.ld, self.lay, self.l1 = ld, layout, float(l1_ratio)
+        self.grouped = bool(grouped)
         self.tol, self.inner_tol, self.max_outer = tol, tol * 1e-3, max_outer
         self.pf_cols = np.asarray(pf, float)
         S = ld.n_splits
@@ -332,7 +457,20 @@ class _Path:
         if lam == 0.0:
             return 0.0
         z = u * self.s[m]
+        if self.grouped:
+            pen = self.pf > 0
+            sq = np.bincount(self.lay.col[pen], weights=z[pen] ** 2, minlength=self.lay.k)
+            return lam * float(np.sum(self.pf_cols * (self.l1 * np.sqrt(sq)
+                                                      + (1.0 - self.l1) / 2.0 * sq)))
         return lam * float(np.sum(self.pf * (self.l1 * np.abs(z) + (1.0 - self.l1) / 2.0 * z * z)))
+
+    def column_scores(self, m):
+        """The grouped penalty's scores: each design column's norm of its
+        coordinates' standardized gradient (k,)."""
+        g = self.scores(m)
+        pen = self.pf > 0
+        return np.sqrt(np.bincount(self.lay.col[pen], weights=g[pen] ** 2,
+                                   minlength=self.lay.k))
 
     def objective(self, m, lam, mom=None, i=None, u=None):
         if mom is None:
@@ -362,10 +500,18 @@ class _Path:
         Cs = Cu / np.outer(s, s) / W
         gs = gu / s / W
         bs = self.u[m, E] * s
-        usable = np.ones(len(E), np.bool_)
-        new = enet_path(np.ascontiguousarray(Cs), Cs @ bs + gs, bs, np.array([lam]), self.l1,
-                        np.ascontiguousarray(self.pf[E]), usable, self.inner_tol,
-                        1_000_000)[0][0]
+        if self.grouped:
+            # the intercept, the cutpoints and an unpenalized column are blocks
+            # of their own, unpenalized
+            col = self.lay.col[E]
+            new = _group_step(Cs, gs, bs, np.where(col >= 0, col, self.lay.k), np.r_[
+                np.where(self.usable_cols, self.pf_cols, 0.0), 0.0], lam, self.l1,
+                self.inner_tol)
+        else:
+            usable = np.ones(len(E), np.bool_)
+            new = enet_path(np.ascontiguousarray(Cs), Cs @ bs + gs, bs, np.array([lam]),
+                            self.l1, np.ascontiguousarray(self.pf[E]), usable, self.inner_tol,
+                            1_000_000)[0][0]
         du = np.zeros(self.lay.U)
         du[E] = (new - bs) / s
         da = None
@@ -453,6 +599,12 @@ class _Path:
     def violations(self, lam, cols, m):
         """Design columns outside `cols` with a coordinate whose gradient
         breaks the optimality conditions at zero."""
+        if self.grouped:
+            gc = self.column_scores(m)
+            out = np.zeros(self.lay.k, bool)
+            out[list(set(range(self.lay.k)) - set(int(c) for c in cols))] = True
+            return np.flatnonzero(out & self.usable_cols & (self.pf_cols > 0)
+                                  & (gc > lam * self.l1 * self.pf_cols * (1 + 1e-6)))
         g = self.scores(m)
         bad = (~np.isin(self.lay.col, list(cols)) & (self.pf > 0) & self.usable_u
                & (g > lam * self.l1 * self.pf * (1 + 1e-6)))
@@ -460,8 +612,8 @@ class _Path:
 
 
 def fit_path(model: CategoricalModel, *, l1_ratio, penalty, n_lambdas, lambda_min_ratio,
-             standardize, tol, cv=True, max_outer=50,
-             keep_effects_path=False) -> CategoricalPath:
+             standardize, tol, cv=True, max_outer=50, keep_effects_path=False,
+             grouped=False) -> CategoricalPath:
     """The path (or the warm-start path to a given value), with
     cross-validation over the folds when `cv`, and information criteria."""
     from ._fit import penalty_factors
@@ -475,8 +627,11 @@ def fit_path(model: CategoricalModel, *, l1_ratio, penalty, n_lambdas, lambda_mi
     for nm, v in zip(model.names, pf_named, strict=True):
         pf_cols[cnames.index(nm)] = v
     lay = _Layout(ld, pf_cols)
+    if grouped and ld.model != "multinomial":
+        raise ValueError("grouped=True is the multinomial logit's (a covariate's coefficients "
+                         "for every level together)")
     st = _Path(model, lay, pf=pf_cols, l1_ratio=l1_ratio, standardize=standardize, tol=tol,
-               cv=cv, max_outer=max_outer)
+               cv=cv, max_outer=max_outer, grouped=grouped)
     M = len(st.models)
     allc = np.arange(k)
     # the null fit's information for every column, once (model 0), for which
@@ -502,6 +657,7 @@ def fit_path(model: CategoricalModel, *, l1_ratio, penalty, n_lambdas, lambda_mi
     st.usable_cols = usable
     st.usable_u = np.where(lay.col >= 0, usable[np.where(lay.col >= 0, lay.col, 0)], True)
     st.pf = np.where(st.usable_u, st.pf, 0.0)
+    pen_cols = usable & (pf_cols > 0)
     base = [lay.intercept] if lay.intercept is not None else []
     unpen = [c for c in range(k) if usable[c] and c not in base and pf_cols[c] == 0.0]
     # the null fit: the unpenalized covariates and the location parameters (the
@@ -516,8 +672,12 @@ def fit_path(model: CategoricalModel, *, l1_ratio, penalty, n_lambdas, lambda_mi
     for m in range(M):
         if st.cur[m] is None:
             st.refresh([m], allc, information=False)
-        gm = st.scores(m)
-        tops.append(float(np.max(gm[pen] / st.pf[pen])) / max(l1_ratio, 1e-3))
+        if grouped:
+            gc = st.column_scores(m)
+            tops.append(float(np.max(gc[pen_cols] / pf_cols[pen_cols])) / max(l1_ratio, 1e-3))
+        else:
+            gm = st.scores(m)
+            tops.append(float(np.max(gm[pen] / st.pf[pen])) / max(l1_ratio, 1e-3))
     top = tops[0]
     if isinstance(penalty, (int, float)) and not isinstance(penalty, bool):
         if penalty < 0:
@@ -543,19 +703,25 @@ def fit_path(model: CategoricalModel, *, l1_ratio, penalty, n_lambdas, lambda_mi
     steps = []
     for li, lam in enumerate(lambdas):
         # the strong rule, over every model, by column
-        strong = np.zeros(U, bool)
-        for m in range(M):
-            strong |= st.scores(m) >= st.l1 * st.pf * (2 * lam - prev)
         cand = np.zeros(k, bool)
-        hit = strong & pen
-        cand[np.unique(lay.col[hit])] = True
+        if grouped:
+            for m in range(M):
+                cand |= pen_cols & (st.column_scores(m) >= st.l1 * pf_cols * (2 * lam - prev))
+        else:
+            strong = np.zeros(U, bool)
+            for m in range(M):
+                strong |= st.scores(m) >= st.l1 * st.pf * (2 * lam - prev)
+            cand[np.unique(lay.col[strong & pen])] = True
         nz = (st.u != 0).any(axis=0) & (lay.col >= 0)
         cand[np.unique(lay.col[nz])] = True
         cols = set(np.flatnonzero(usable & (cand | ever | (pf_cols == 0))).tolist())
         cols |= set(base)
         if not (cols - set(base)):
-            g0 = np.where(pen, st.scores(0), -1.0)
-            cols.add(int(lay.col[int(np.argmax(g0))]))
+            if grouped:
+                cols.add(int(np.argmax(np.where(pen_cols, st.column_scores(0), -1.0))))
+            else:
+                g0 = np.where(pen, st.scores(0), -1.0)
+                cols.add(int(lay.col[int(np.argmax(g0))]))
         ms = [m for m in range(M) if lam < tops[m] * (1 - 1e-12)]
         n_out = 0
         while ms:
@@ -577,11 +743,12 @@ def fit_path(model: CategoricalModel, *, l1_ratio, penalty, n_lambdas, lambda_mi
         for m in range(M):
             mm, ii, _ = st.cur[m]
             ll[li, m] = mm.loglik[ii]
-        df[li] = _df(st, lay, lam, l1_ratio)
+        df[li] = _df(st, lay, lam, l1_ratio, grouped)
     effects = st.a[0].copy() if st.fe else None
     m2ll = -2.0 * ll[:, 0].sum(axis=1)
     N = ld.n_obs if model.weights_type != "fweights" else ld.weight_sum
-    crit = _criteria(m2ll, N, df, int(pen.sum()), _extra(st, lay))
+    crit = _criteria(m2ll, N, df, int(pen_cols.sum()) if grouped else int(pen.sum()),
+                     _extra(st, lay))
     cv_mean = cv_se = cv_folds = None
     if st.K:
         K = st.K
@@ -600,11 +767,11 @@ def fit_path(model: CategoricalModel, *, l1_ratio, penalty, n_lambdas, lambda_mi
                                     "passes": st.passes, "outer_steps": steps, "models": M})
 
 
-def _df(st, lay, lam, l1_ratio):
+def _df(st, lay, lam, l1_ratio, grouped=False):
     """Degrees of freedom of the full-sample fit: the identified parameters
     of the active coefficients (a multinomial covariate with n nonzero
-    levels has min(n, J - 1)), with the ridge part's shrinkage for the
-    elastic net."""
+    levels has min(n, J - 1); with the grouped penalty, a selected covariate
+    has J - 1), with the ridge part's shrinkage for the elastic net."""
     u = st.u[0]
     act = np.flatnonzero((u != 0) & (lay.col >= 0)
                          & ((lay.col != lay.intercept) if lay.intercept is not None else True))

@@ -114,8 +114,9 @@ penalized.
   chosen by cross-validation on the held-out deviance, an information
   criterion, or given. The multinomial logit has a coefficient for every
   outcome level and covariate, identified by the penalty, so the fit does not
-  depend on a base level: glmnet's `family = "multinomial"` (its ungrouped
-  penalty). The ordered model is ordinalNet's parallel cumulative logit or
+  depend on a base level: glmnet's `family = "multinomial"`, with its
+  ungrouped penalty or, with `grouped=True`, its grouped one (a covariate in
+  or out for every level at once). The ordered model is ordinalNet's parallel cumulative logit or
   probit, with unpenalized cutpoints. Each Newton step is one read of
   logit-stream's stored rows, shared by every cross-validation model.
   They need logit-stream (`pip install penalized-stream[logit]`).
@@ -159,9 +160,8 @@ cross-validated lasso was several to many times faster than scikit-learn's
 - **A penalized logit, multinomial or ordered model on data that fit in
   memory, when speed matters most**: it reads the data a couple of times per
   penalty, where glmnet works on the rows in memory.
-- **The grouped multinomial lasso** (glmnet's `type.multinomial =
-  "grouped"`, a covariate in or out for every level at once), or ordinalNet's
-  semi-parallel and nonparallel ordered models: not available.
+- **ordinalNet's semi-parallel and nonparallel ordered models**: not
+  available.
 - **Machine learning beyond linear models** (forests, boosting, neural nets).
 
 ## Conventions

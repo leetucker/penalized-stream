@@ -153,10 +153,19 @@ the binary logit. scikit-learn's `LogisticRegression` with an L1 penalty
 and the multinomial loss uses the same symmetric form, with
 `C = 1 / (n * penalty)` and the covariates unscaled.
 
+`grouped=True` is glmnet's `type.multinomial = "grouped"`: each covariate's
+coefficients over the levels are penalized by their norm,
+
+    penalty * sum_j (l1_ratio ||b_j|| + (1 - l1_ratio)/2 ||b_j||^2)
+
+so a covariate enters or leaves every level's equation at once. Its
+coefficients are then unique and sum to zero over the levels.
+
 The cross-validated error is the held-out mean multinomial deviance,
 -2 log-likelihood per unit of weight (glmnet's `type.measure = "deviance"`).
 The information criteria count a covariate with n nonzero coefficients as
-min(n, J - 1) parameters, J the number of levels, plus the J - 1 intercepts
+min(n, J - 1) parameters, J the number of levels (J - 1 for a selected
+covariate with `grouped=True`), plus the J - 1 intercepts
 or the fixed effect's free group effects.
 
 With a fixed effect, a group whose rows never have some level gets an

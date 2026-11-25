@@ -68,7 +68,8 @@ The first release.
   penalized multinomial logit and ordered logit and probit, with no absorbed fixed
   effect or one, weights and unpenalized covariates. The multinomial logit has a
   coefficient for every outcome level and covariate, identified by the penalty
-  (glmnet's `family = "multinomial"`, ungrouped); the ordered models are
+  (glmnet's `family = "multinomial"`, ungrouped, or with `grouped=True` its grouped
+  penalty, a covariate in or out for every level at once); the ordered models are
   ordinalNet's parallel cumulative logit and probit, with the cutpoints unpenalized.
   The penalty is chosen by cross-validation on the held-out deviance, an information
   criterion, or given. Fitted by proximal Newton on logit-stream's stored rows
