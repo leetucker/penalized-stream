@@ -31,10 +31,6 @@ hdfe-stream's `feglm_stream`, so its result reports and exports as any other.
 
 from __future__ import annotations
 
-# the options that go to the final logit (`feglm_stream`)
-_FINAL_OPTIONS = ("workdir", "polars_engine", "max_memory_gb", "memory_reserve", "verbose",
-                  "logger")
-
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -51,6 +47,10 @@ from scipy.special import expit
 from . import _design, _fit, _logit
 from .double_selection import DoubleSelection
 from .logit import _rigorous_lambda
+
+# the options that go to the final logit (`feglm_stream`)
+_FINAL_OPTIONS = ("workdir", "polars_engine", "max_memory_gb", "memory_reserve", "verbose",
+                  "logger")
 
 
 class _WeightedCross:

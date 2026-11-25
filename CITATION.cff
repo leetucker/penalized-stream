@@ -1,0 +1,24 @@
+cff-version: 1.2.0
+message: "If you use this software in your research, please cite it as below."
+type: software
+title: "penalized-stream"
+abstract: "Out-of-core penalized regression: lasso, ridge and elastic net with absorbed fixed effects, cross-validated from one pass over the data; penalized logit, probit and Poisson models; and inference after selection (post-double-selection, with instruments and the sup-score test, double machine learning, the debiased lasso and stability selection), for data that do not fit in memory."
+authors:
+  - family-names: Tucker
+    given-names: Lee
+    email: lee.c.tucker@census.gov
+version: 0.1.0
+date-released: 2026-11-24
+license: MIT
+repository-code: "https://github.com/leetucker/penalized-stream"
+url: "https://leetucker.github.io/penalized-stream/"
+keywords:
+  - econometrics
+  - lasso
+  - ridge
+  - elastic net
+  - post-double-selection
+  - double machine learning
+  - high-dimensional fixed effects
+  - cross-validation
+  - out-of-core

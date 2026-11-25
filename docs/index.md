@@ -58,12 +58,9 @@ Use something else when:
   predictors: the cross-products grow with the square of the width, and a
   solver that works on the rows (glmnet, scikit-learn, skglm) is the right
   tool.
-- **You need a penalized logit with several fixed effects, a penalized
-  probit or a penalized Poisson regression**: not yet available; use glmnet,
-  glum or scikit-learn.
-- **You need inference that stays valid with weak instruments** (the
-  sup-score test): not available; `double_selection_iv_stream` reports the
-  first-stage F.
+- **You need a penalized logit, probit or Poisson regression with several
+  fixed effects**: not yet available (they take no fixed effect or one); use
+  glmnet, glum or scikit-learn.
 - **You fit a penalized logit to data that fit in memory, and speed matters
   most**: it reads the data a few times per penalty, where glmnet works on
   the rows in memory.

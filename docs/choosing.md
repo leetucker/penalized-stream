@@ -128,7 +128,15 @@ Hansen 2012). The default estimate is 2SLS on the union of the selected
 controls; `method="partialling_out"` gives hdm's estimate, 2SLS on each
 variable's residual from its own selected controls. Both are valid; they
 differ in finite samples. Neither guards against weak instruments: check the
-first-stage F (`f_stat_1st_stage`).
+first-stage F (`f_stat_1st_stage`), and when it is low, or when there are many
+instruments, add `sup_score=True`. The sup-score test (Belloni, Chen,
+Chernozhukov and Hansen 2012) tests the effect without relying on the
+instruments' strength. Its confidence set (`result.double_selection.sup_score`)
+is wide or unbounded when the instruments say little about the effect,
+where the 2SLS interval would be misleadingly narrow. It is conservative:
+with the default bound on the critical value, which lassopack's `ivlasso` also
+uses, it rejects a true effect less often than its level, and
+`sup_score_options={"method": "bootstrap"}` gives a tighter test.
 
 ### Double machine learning
 

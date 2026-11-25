@@ -18,6 +18,7 @@ from dataclasses import dataclass
 
 import numba as nb
 import numpy as np
+from hdfe_stream.core.utils import single_blas
 
 
 @dataclass
@@ -234,7 +235,8 @@ def sse(M, beta, intercept):
     V[:, 0] = -intercept
     V[:, 1] = 1.0
     V[:, 2:] = -beta
-    return np.einsum("lp,pq,lq->l", V, M, V)
+    # as products: einsum("lp,pq,lq->l") loops without BLAS, about 10 times slower
+    return ((V @ M) * V).sum(axis=1)
 
 
 # ---------------------------------------------------------------------------
@@ -249,6 +251,7 @@ class GroupBasis:
     the new coordinates each group's block of the covariance is the identity."""
 
     T: np.ndarray           # (k, r)
+    T_inv: np.ndarray       # (r, k) its pseudo-inverse: b_tilde = T_inv @ b_scaled
     C: np.ndarray           # (r, r) T' C T
     c: np.ndarray           # (r,)   T' c
     starts: np.ndarray      # (G + 1,) each group's columns in the new coordinates
@@ -261,25 +264,33 @@ def group_basis(m: Moments, ids, pf, tol=1e-10) -> GroupBasis:
     eigenvectors of each group's block scaled by its eigenvalues to the -1/2,
     dropping directions with no variance (grpreg drops singular values below
     1e-10). The fit is invariant to rotations within a group, so this gives
-    grpreg's solution."""
+    grpreg's solution.
+
+    The eigendecompositions run with BLAS on one thread: OpenBLAS's
+    multithreaded LAPACK is many times slower on blocks of this size (about
+    40 times on a 530-column block)."""
     k = len(ids)
     cols, starts, weights, ranks = [], [0], [], []
-    for g in range(int(ids.max()) + 1 if k else 0):
-        J = np.flatnonzero((ids == g) & m.usable)
-        if not len(J):
-            continue
-        vals, vecs = np.linalg.eigh(m.C[np.ix_(J, J)])
-        keep = vals > tol * max(vals.max(), 1e-300)
-        Tg = vecs[:, keep] / np.sqrt(vals[keep])
-        cols.append((J, Tg))
-        starts.append(starts[-1] + Tg.shape[1])
-        ranks.append(Tg.shape[1])
-        weights.append(np.sqrt(Tg.shape[1]) * float(pf[J[0]]))
+    with single_blas():
+        for g in range(int(ids.max()) + 1 if k else 0):
+            J = np.flatnonzero((ids == g) & m.usable)
+            if not len(J):
+                continue
+            vals, vecs = np.linalg.eigh(m.C[np.ix_(J, J)])
+            keep = vals > tol * max(vals.max(), 1e-300)
+            root = np.sqrt(vals[keep])
+            cols.append((J, vecs[:, keep] / root, (vecs[:, keep] * root).T))
+            starts.append(starts[-1] + len(root))
+            ranks.append(len(root))
+            weights.append(np.sqrt(len(root)) * float(pf[J[0]]))
     r = starts[-1]
     T = np.zeros((k, r))
-    for (J, Tg), s in zip(cols, starts[:-1], strict=True):
-        T[np.ix_(J, np.arange(s, s + Tg.shape[1]))] = Tg
-    return GroupBasis(T=T, C=np.ascontiguousarray(T.T @ m.C @ T), c=T.T @ m.c,
+    T_inv = np.zeros((r, k))
+    for (J, Tg, Tg_inv), s in zip(cols, starts[:-1], strict=True):
+        span = np.arange(s, s + Tg.shape[1])
+        T[np.ix_(J, span)] = Tg
+        T_inv[np.ix_(span, J)] = Tg_inv
+    return GroupBasis(T=T, T_inv=T_inv, C=np.ascontiguousarray(T.T @ m.C @ T), c=T.T @ m.c,
                       starts=np.array(starts, dtype=np.int64),
                       weights=np.array(weights, dtype=float),
                       rank=np.array(ranks, dtype=np.int64))
@@ -391,10 +402,13 @@ def group_lambda_max(gb: GroupBasis, l1_ratio):
     return top / max(l1_ratio, 1e-3) if top > 0 else 1.0
 
 
-def group_fit_path(m: Moments, lambdas, l1_ratio, pf, ids, tol=1e-7, max_sweeps=1_000_000):
+def group_fit_path(m: Moments, lambdas, l1_ratio, pf, ids, tol=1e-7, max_sweeps=1_000_000,
+                   gb: GroupBasis | None = None):
     """The group-lasso (or group elastic-net) path: (L, k) coefficients on the
-    covariates' own scale, (L,) intercepts, sweeps."""
-    gb = group_basis(m, ids, pf)
+    covariates' own scale, (L,) intercepts, sweeps. `gb`: the groups' bases
+    for these moments, if already computed."""
+    if gb is None:
+        gb = group_basis(m, ids, pf)
     Bt, sweeps = group_path(gb.C, gb.c, _group_start(gb), gb.starts, gb.weights,
                             np.asarray(lambdas, float), float(l1_ratio),
                             tol * max(m.var_y, 1e-300), max_sweeps)
@@ -403,25 +417,24 @@ def group_fit_path(m: Moments, lambdas, l1_ratio, pf, ids, tol=1e-7, max_sweeps=
     return beta, intercept, sweeps
 
 
-def group_df(m: Moments, beta, lambdas, l1_ratio, pf, ids):
+def group_df(m: Moments, beta, lambdas, l1_ratio, pf, ids, gb: GroupBasis | None = None):
     """Degrees of freedom along a group path (Breheny and Huang's estimate, as
     grpreg reports it): for each group, its rank times ||b_g|| / ||z_g||, z_g
     the group's unpenalized update at the solution; an unpenalized group
     counts its rank."""
-    gb = group_basis(m, ids, pf)
-    # back to the orthonormal coordinates: T is a basis of each group's columns
-    Tpinv = np.linalg.pinv(gb.T)
+    if gb is None:
+        gb = group_basis(m, ids, pf)
+    # back to the orthonormal coordinates (T_inv: each group's basis inverted)
+    Bt = (beta * m.scale) @ gb.T_inv.T                   # (L, r)
+    Z = gb.c - Bt @ gb.C + Bt                            # each group's update, z_g
     out = np.zeros(len(lambdas))
-    for li in range(len(lambdas)):
-        bt = Tpinv @ (beta[li] * m.scale)
-        g = gb.c - gb.C @ bt
-        total = 0.0
-        for i in range(len(gb.weights)):
-            s, e = gb.starts[i], gb.starts[i + 1]
-            nb_ = np.linalg.norm(bt[s:e])
-            if gb.weights[i] == 0:
-                total += gb.rank[i]
-            elif nb_ > 0:
-                total += gb.rank[i] * nb_ / np.linalg.norm(g[s:e] + bt[s:e])
-        out[li] = total
+    for i in range(len(gb.weights)):
+        s, e = gb.starts[i], gb.starts[i + 1]
+        if gb.weights[i] == 0:
+            out += gb.rank[i]
+            continue
+        nb_ = np.linalg.norm(Bt[:, s:e], axis=1)
+        nz = np.linalg.norm(Z[:, s:e], axis=1)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            out += np.where(nb_ > 0, gb.rank[i] * nb_ / nz, 0.0)
     return out

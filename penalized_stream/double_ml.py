@@ -151,18 +151,21 @@ def _one_repeat(design, treat, controls, unpen, *, penalty, l1_ratio, standardiz
     cols = [*order, FOLD] + ([weight] if weight else []) + (cluster or [])
     acc = ScoreMeat(T, cluster)
     W = float(cp.weight_sums.sum())
+    # every fold's residual vectors at once, (1 + k, 2 K T): each row then
+    # takes its own fold's
+    UV = np.concatenate([U.reshape(K * T, -1), Vv.reshape(K * T, -1)]).T
     for b in iter_rows(cp, cols):
         n = len(b[FOLD])
-        A = np.column_stack([np.ones(n)] + [b[c] for c in order])    # [1, y, x...]
+        A = np.empty((n, len(order) + 1), order="F")                 # [1, y, x...]
+        A[:, 0] = 1.0
+        for j, c in enumerate(order):
+            A[:, j + 1] = b[c]
         w = b[weight] if weight else np.ones(n)
-        scores = np.zeros((n, T))
-        for k in range(K):
-            rows = b[FOLD] == k
-            if not rows.any():
-                continue
-            yt = A[rows] @ U[k].T            # (rows, T)
-            dt = A[rows] @ Vv[k].T
-            scores[rows] = w[rows, None] * (yt - theta * dt) * dt
+        R = (A @ UV).reshape(n, 2, K, T)
+        fold = np.asarray(b[FOLD], dtype=np.int64)
+        yt = R[np.arange(n), 0, fold]        # (n, T)
+        dt = R[np.arange(n), 1, fold]
+        scores = w[:, None] * (yt - theta * dt) * dt
         acc.add(scores, {c: b[c] for c in cluster} if cluster else None)
     J = den / W                                    # mean(d~^2), weighted
     meat = acc.meat()

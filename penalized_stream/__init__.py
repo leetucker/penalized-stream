@@ -4,6 +4,16 @@ Lasso, ridge and elastic net with absorbed fixed effects, cross-validated
 from one pass over the data, and post-double-selection inference.
 """
 
+# ruff: noqa: E402  (the limits come before every import that loads polars)
+
+# first, before polars is imported: cap the threads and Polars' memory at a
+# scheduler's or a cgroup's allocation (a no-op where none is found), which
+# Polars reads only at import. See stream_limits.
+import stream_limits as _stream_limits
+
+_stream_limits.apply_scheduler_defaults()
+
+from ._sup_score import SupScoreTest
 from .api import elastic_net_stream, lasso_stream, ridge_stream
 from .debiased import DebiasedLassoResult, debiased_lasso_stream
 from .double_ml import DoubleMLResult, double_ml_stream
@@ -33,6 +43,7 @@ __all__ = [
     "PenalizedLogitResult",
     "PenalizedResult",
     "StabilityResult",
+    "SupScoreTest",
     "debiased_lasso_stream",
     "double_ml_stream",
     "double_selection_iv_stream",

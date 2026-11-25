@@ -15,7 +15,7 @@ the columns they use; every predictor is a code, entered as a categorical
 | [Prediction](prediction.md) | The lasso, ridge and elastic net on the same folds; lambda_min, lambda_1se and the BIC; held-out error; the group lasso; fixed effects; a table. |
 | [A binary outcome](employment.md) | A lasso logit of employment: the deviance, predicted probabilities, calibration, a fixed effect. |
 | [The effect of a variable](gender_gap.md) | The gender gap after selecting controls: post-double-selection, double machine learning, the debiased lasso. |
-| [Instruments](schooling_iv.md) | The return to schooling, instrumented by quarter of birth: selected instruments, two estimates, the first-stage F. |
+| [Instruments](schooling_iv.md) | The return to schooling, instrumented by quarter of birth: selected instruments, two estimates, the first-stage F, the sup-score test. |
 | [Stability selection](stability.md) | Which factors predict wages reliably, with a bound on false selections. |
 
 ```{toctree}

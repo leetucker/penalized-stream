@@ -12,7 +12,9 @@ With some 200 quarter-by-state instruments, most are weak at best:
 `select_instruments=True` keeps only those that predict schooling beyond
 chance, and here, in recent cohorts, it keeps none. The first-stage F of the
 quarter of birth alone says why: with instruments this weak, 2SLS is
-unreliable, and an estimate from it should not be reported.
+unreliable, and an estimate from it should not be reported. The sup-score
+test, whose confidence set stays valid however weak the instruments are,
+says how little the instruments tell us.
 """
 
 import polars as pl
@@ -56,7 +58,7 @@ except ValueError as exc:
 # ---- the three quarter-of-birth indicators alone, every one used: the
 # controls selected for the wage, schooling and each instrument
 few = double_selection_iv_stream("log_wage ~ 1 + [schooling ~ C(birth_quarter)]", acs,
-                                 controls=controls, verbose=False)
+                                 controls=controls, sup_score=True, verbose=False)
 show("2SLS, quarter of birth (union of selected controls)", few)
 po = double_selection_iv_stream("log_wage ~ 1 + [schooling ~ C(birth_quarter)]", acs,
                                 controls=controls, method="partialling_out", verbose=False)
@@ -66,3 +68,10 @@ print(f"  first-stage F: {few.f_stat_1st_stage[0]:.2f}")
 # OLS on schooling alone, with no controls
 show("OLS, no controls", feols_stream("log_wage ~ schooling", acs, vcov="hetero",
                                       verbose=False))
+
+# ---- the sup-score test (one more pass): does any instrument's correlation
+# with the wage, net of schooling times the effect, exceed chance? Its
+# confidence set is every effect it does not reject
+test = few.double_selection.sup_score
+print(test.summary_text())
+print(test.grid[[0, 25, 50, 75, 100]])

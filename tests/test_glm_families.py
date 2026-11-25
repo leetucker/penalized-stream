@@ -11,8 +11,7 @@ from hdfe_stream import feglm_stream
 from hdfe_stream.core.newton import glm_design
 from scipy import special
 
-from penalized_stream import (elastic_net_poisson_stream, lasso_poisson_stream,
-                              lasso_probit_stream)
+from penalized_stream import elastic_net_poisson_stream, lasso_poisson_stream, lasso_probit_stream
 from penalized_stream._folds import fold_of
 
 TIGHT = {"tol": 1e-14}
@@ -114,7 +113,7 @@ def test_probit_without_penalty_is_the_probit(fe, workdir):
     fml = f"y ~ {rhs}" + (" | g" if fe else "")
     fit = lasso_probit_stream(fml, df, penalty=0.0, workdir=workdir, **TIGHT)
     ref = feglm_stream(fml, df, "probit", verbose=False, iwls_tol=1e-14, iwls_maxiter=100)
-    b = dict(zip(ref.coefnames, ref.beta))
+    b = dict(zip(ref.coefnames, ref.beta, strict=True))
     np.testing.assert_allclose(fit.coef_path[-1], [b[nm] for nm in fit.coefnames],
                                rtol=1e-6, atol=1e-8)
     if not fe:

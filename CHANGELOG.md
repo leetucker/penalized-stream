@@ -34,7 +34,11 @@ The first release.
   by a lasso of the treatment on them and the controls (hdm's `rlassoIV`); then
   2SLS on the union, an hdfe-stream IV result with its first stage, or, with
   `method="partialling_out"`, hdm's estimate (2SLS on each variable's residual
-  from its own selected controls).
+  from its own selected controls). With `sup_score=True`, also the sup-score test
+  (Belloni, Chen, Chernozhukov and Hansen 2012), whose test of the effect and
+  confidence set stay valid however weak the instruments are: the bound on the
+  critical value that lassopack's `ivlasso` uses, with the confidence set solved
+  exactly, or the multiplier bootstrap; iid, robust or clustered; from one more pass.
 - **`double_ml_stream`**: double/debiased machine learning for the partially linear
   model (Chernozhukov et al. 2018), with lasso or elastic-net nuisances cross-fitted
   from the folds' cross-products, one or more treatments, repeated cross-fitting, and

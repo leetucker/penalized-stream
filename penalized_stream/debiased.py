@@ -23,6 +23,7 @@ from typing import Any
 
 import numpy as np
 from hdfe_stream.core.results_base import RegressionResult, vcov_key
+from hdfe_stream.core.utils import single_blas
 
 from . import _design, _fit
 from ._nuisance import fit_nuisance
@@ -170,7 +171,8 @@ def debiased_lasso_stream(fml: str, data: Any, *, penalty="cv_1se", node_penalty
         z[[i for i in range(len(names)) if i != j]] = -nu.beta
         return z, nu.penalty
 
-    with ThreadPoolExecutor(max_workers=n_threads or 8) as ex:
+    # the nodewise lassos run in parallel, so BLAS gets one thread
+    with single_blas(), ThreadPoolExecutor(max_workers=n_threads or 8) as ex:
         nodes = list(ex.map(node, jt))
     Z = np.column_stack([z for z, _ in nodes])                      # (k, T)
     scale = np.array([Z[:, t] @ m.C[:, j] for t, j in enumerate(jt)])

@@ -28,8 +28,9 @@ import numpy as np
 import polars as pl
 from hdfe_stream import StreamingHDFE
 from hdfe_stream.core.formula import parse_formula
+from hdfe_stream.core.results_base import vcov_key
 
-from . import _design, _fit
+from . import _design, _fit, _sup_score
 from ._solver import moments
 from .double_selection import (
     DoubleSelection,
@@ -55,6 +56,7 @@ class DoubleSelectionIV(DoubleSelection):
     instruments_used: list = field(default_factory=list)
     select_instruments: bool = False
     method: str = "union"
+    sup_score: _sup_score.SupScoreTest | None = None
 
     def summary_text(self) -> str:
         head = super().summary_text()
@@ -67,7 +69,10 @@ class DoubleSelectionIV(DoubleSelection):
             line = f"  instruments: {', '.join(self.instruments)}"
         estimate = ("partialling-out (residuals on each lasso's selection)" if
                     self.method == "partialling_out" else "2SLS on the union")
-        return head + "\n" + line + f"\n  estimate: {estimate}"
+        text = head + "\n" + line + f"\n  estimate: {estimate}"
+        if self.sup_score is not None:
+            text += "\n" + self.sup_score.summary_text()
+        return text
 
 
 def _names(fml, unpenalized, lf):
@@ -124,7 +129,8 @@ def double_selection_iv_stream(fml: str, data: Any, *, controls: str, unpenalize
                                fold_by: str | None = None, seed: int = 0,
                                standardize: bool = True, tol: float = 1e-7,
                                rigorous_options: dict | None = None, groups=None,
-                               **options):
+                               sup_score: bool = False,
+                               sup_score_options: dict | None = None, **options):
     """Post-double-selection with instruments: the 2SLS effect of an
     endogenous treatment, controlling for the controls lassos select.
 
@@ -175,6 +181,21 @@ def double_selection_iv_stream(fml: str, data: Any, *, controls: str, unpenalize
         Group lassos, as in `double_selection_stream`: each factor of the
         controls (and, with ``select_instruments``, of the instruments) is
         selected or left out as a block. Not with ``penalty="rigorous"``.
+    sup_score : bool, default False
+        Also run the sup-score test (Belloni, Chen, Chernozhukov and Hansen
+        2012; Chernozhukov, Hansen and Spindler 2015), whose test of the
+        treatment's effect and confidence set stay valid however weak the
+        instruments are (``result.double_selection.sup_score``, a
+        `SupScoreTest`). It takes one more pass over the data.
+    sup_score_options : dict, optional
+        ``null`` (the effect tested; default 0), ``method`` (``"bound"``, the
+        default: the critical value c Phi^-1(1 - (1 - level) / (2p)) for p
+        instruments, as lassopack's `ivlasso`, with the confidence set solved
+        exactly; or ``"bootstrap"``, the multiplier bootstrap's p-value, with
+        the set read off the grid), ``level`` (0.95), ``c`` (1.1), ``draws``
+        (500, for the bootstrap), ``grid`` (``(low, high, points)`` or a list
+        of values; default the 2SLS estimate plus or minus 20 standard errors,
+        101 points) and ``seed`` (for the bootstrap; default `seed`).
     **options
         hdfe-stream's options, for the pass and the final regression.
 
@@ -189,6 +210,9 @@ def double_selection_iv_stream(fml: str, data: Any, *, controls: str, unpenalize
     """
     if method not in ("union", "partialling_out"):
         raise ValueError(f"method must be 'union' or 'partialling_out'; got {method!r}")
+    ss_options = _sup_score.check_options(sup_score_options) if sup_score else None
+    if sup_score_options is not None and not sup_score:
+        raise ValueError("sup_score_options needs sup_score=True")
     if not isinstance(controls, str) or not controls.strip():
         raise ValueError("controls must be a right-hand side, e.g. 'x1 + x2 + i(region)'")
     specs = parse_formula(fml)
@@ -239,9 +263,12 @@ def double_selection_iv_stream(fml: str, data: Any, *, controls: str, unpenalize
     rigorous = penalty == "rigorous"
     needs_cv = penalty in _fit.CV_RULES
     cl = _cluster_columns(vcov, cluster) if rigorous else None
+    ss_cluster = _cluster_columns(vcov, cluster) if sup_score else None
+    carry = list(dict.fromkeys([*(cl or []), *(ss_cluster or [])]))
     design = _design.build(big, data, weights=weights, weights_type=weights_type,
                            n_folds=n_folds if needs_cv else None, fold_by=fold_by,
-                           seed=seed, save_rows=rigorous, carry=cl or [], options=options)
+                           seed=seed, save_rows=rigorous or sup_score, carry=carry,
+                           options=options)
     missing = [nm for nm in [*exog, d, *z, *cnames] if nm not in design.names]
     if missing:
         raise ValueError(f"could not find {missing} among the compiled columns")
@@ -279,6 +306,14 @@ def double_selection_iv_stream(fml: str, data: Any, *, controls: str, unpenalize
         used = list(z)
         for zj in z:
             lasso(zj, zj, xs)
+    sums = variance = None
+    if sup_score:       # before the final sample removes the saved rows
+        sel_d = selected.get(d)
+        if sel_d is None:      # hdm's partialling-out with select_instruments skips it
+            sel_d = [c for c in _select(design, d, xs, always, **kw)[0] if c not in exog]
+        sums, variance = _sup_score_sums(design, yname, d, z, selected[yname], sel_d, always,
+                                         vcov=vcov, cluster=ss_cluster,
+                                         bootstrap=ss_options["method"] == "bootstrap")
     union = [c for c in cnames if c in unpen or any(c in s for s in selected.values())]
     passthrough = {k: v for k, v in options.items() if k in _design.PASSTHROUGH}
     icpt = [] if fe else ["Intercept"]
@@ -316,9 +351,38 @@ def double_selection_iv_stream(fml: str, data: Any, *, controls: str, unpenalize
                                  "iv": {"endog": [d], "z": z_vars}}],
                         **passthrough)
     result = est.fit(sample, vcov=vcov)
+    test = None
+    if sup_score:
+        if ss_options["seed"] is None:
+            ss_options["seed"] = seed
+        test = _sup_score.sup_score_test(sums, options=ss_options, variance=variance,
+                                         center=float(result.coef()[d]),
+                                         se=float(result.se[result.coefnames.index(d)]))
     result.double_selection = DoubleSelectionIV(
         treatments=[d], controls=list(cnames), unpenalized=list(unpen), selected=selected,
         union=union, penalty=penalty, penalties=penalties, loadings_cluster=cl,
         endogenous=d, exogenous=exog, instruments=z, instruments_used=used,
-        select_instruments=select_instruments, method=method)
+        select_instruments=select_instruments, method=method, sup_score=test)
     return result
+
+
+def _sup_score_sums(design, yname, d, z, sel_y, sel_d, always, *, vcov, cluster, bootstrap):
+    """The sup-score test: the outcome and the treatment partialled on their
+    selected controls (post-lasso), the instruments on the always-included
+    regressors only, as lassopack's `ivlasso`."""
+    def resid(name, cols):
+        t = _unit(design, name)
+        return t - _projection(design, t, cols)
+
+    t_y = resid(yname, [*sel_y, *always])
+    t_d = resid(d, [*sel_d, *always])
+    T_z = np.vstack([resid(zj, always) if always else _unit(design, zj) for zj in z])
+    if cluster is not None:
+        variance = "cluster"
+    elif vcov_key(vcov) == "iid":
+        variance = "iid"
+    else:
+        variance = "hetero"
+    sums = _sup_score.accumulate(design, t_y, t_d, T_z, variance=variance, cluster=cluster,
+                                 bootstrap=bootstrap)
+    return sums, variance

@@ -138,11 +138,9 @@ cross-validated lasso was several to many times faster than scikit-learn's
 - **More covariates than rows**, or more than about 20,000 covariates: the
   cross-products grow with the square of the width, and a solver that works on
   the rows (glmnet, scikit-learn, skglm) is the right tool.
-- **A penalized logit with several fixed effects, a penalized probit, or a
-  penalized Poisson regression**: not yet available; use glmnet, glum or
-  scikit-learn.
-- **Inference that stays valid with weak instruments** (the sup-score test):
-  not available; `double_selection_iv_stream` reports the first-stage F.
+- **A penalized logit, probit or Poisson regression with several fixed
+  effects**: not yet available (they take no fixed effect or one); use
+  glmnet, glum or scikit-learn.
 - **The penalized logit on data that fit in memory, when speed matters
   most**: it reads the data a couple of times per penalty, where glmnet
   works on the rows in memory.

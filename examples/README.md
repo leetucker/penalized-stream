@@ -24,5 +24,5 @@ download; the benchmarks use it). Scripts that write files put them in
 | [`prediction.py`](prediction.py) | The lasso, ridge and elastic net on the same folds; lambda_min, lambda_1se and the BIC; held-out error from lazy predictions; the group lasso; PUMA fixed effects; a table. |
 | [`employment.py`](employment.py) | A lasso logit of employment: cross-validation on the deviance, predicted probabilities and their calibration, a fixed effect. |
 | [`gender_gap.py`](gender_gap.py) | The gender gap after selecting controls: post-double-selection with robust and clustered standard errors, double machine learning, the debiased lasso, and why it takes two lassos. |
-| [`schooling_iv.py`](schooling_iv.py) | The return to schooling, instrumented by quarter of birth and its interactions with birthplace: selected instruments, the two IV estimates, the first-stage F. |
+| [`schooling_iv.py`](schooling_iv.py) | The return to schooling, instrumented by quarter of birth and its interactions with birthplace: selected instruments, the two IV estimates, the first-stage F, the sup-score test. |
 | [`stability.py`](stability.py) | Which factors predict wages reliably: stability selection of groups, with a bound on false selections. |

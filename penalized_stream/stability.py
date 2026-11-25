@@ -16,15 +16,18 @@ bound under unimodality (stabs' default).
 from __future__ import annotations
 
 import math
+import warnings
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
 import polars as pl
+from hdfe_stream.core.utils import single_blas
 from scipy.optimize import brentq
 
 from . import _design, _fit, _groups
+from ._solver import fit_path, group_basis, group_fit_path, unpenalized_start
 from ._subset import sub_design
 
 ASSUMPTIONS = ("unimodal", "none")
@@ -243,15 +246,30 @@ def stability_selection_stream(fml: str, data: Any, *, cutoff: float = 0.75,
         halves += [sorted(perm[: n_shards // 2]), sorted(perm[n_shards // 2:])]
     gids = ids if groups is not None else None
 
-    def one(splits):
-        sub = sub_design(design, design.depvar, names, unpen, splits=splits)
-        path = _fit.fit(sub, l1_ratio=l1_ratio, penalty="bic", n_lambdas=n_lambdas,
-                        lambda_min_ratio=lambda_min_ratio, standardize=standardize, tol=tol,
-                        cv=False, groups=gids)
-        coef = path.coef[:, pen]
-        return _selection(coef, cand_ids[pen], q)
+    pf = _fit.penalty_factors(names, unpen)
+    full = _fit.full_moments(design.cp, standardize)
+    dropped = [nm for nm, ok in zip(names, full.usable, strict=True) if not ok]
+    if dropped:
+        warnings.warn(f"{len(dropped)} covariates have no variation left after the fixed "
+                      f"effects and are dropped: {dropped}", stacklevel=2)
 
-    with ThreadPoolExecutor(max_workers=n_threads or 8) as ex:
+    def one(splits):
+        # the path alone: no degrees of freedom or criteria, which the
+        # selection does not use, and each group's basis formed once
+        sub = sub_design(design, design.depvar, names, unpen, splits=splits)
+        m = _fit.full_moments(sub.cp, standardize)
+        b0 = unpenalized_start(m, pf)
+        gb = group_basis(m, gids, pf) if gids is not None else None
+        lambdas = _fit.path_lambdas(m, pf, l1_ratio, b0, gids, n_lambdas, lambda_min_ratio,
+                                    gb)
+        if gb is not None:
+            coef, _, _ = group_fit_path(m, lambdas, l1_ratio, pf, gids, tol, gb=gb)
+        else:
+            coef, _, _ = fit_path(m, lambdas, l1_ratio, pf, tol)
+        return _selection(coef[:, pen], cand_ids[pen], q)
+
+    # the subsamples run in parallel, so BLAS gets one thread
+    with single_blas(), ThreadPoolExecutor(max_workers=n_threads or 8) as ex:
         results = list(ex.map(one, halves))
     sel = np.array([s for s, _ in results], dtype=float)
     probs = sel.mean(axis=0)

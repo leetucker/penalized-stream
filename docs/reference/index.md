@@ -21,6 +21,7 @@ Everything here is importable from `penalized_stream`.
 | `PenalizedResult` | a penalized fit: the path, the chosen penalty, the selected predictors |
 | `PenalizedLogitResult` | a penalized logit |
 | `DoubleSelection`, `DoubleSelectionIV` | what the selection steps chose (`result.double_selection`) |
+| `SupScoreTest` | the sup-score test and confidence set, robust to weak instruments |
 | `DoubleMLResult` | a double machine learning estimate (hdfe-stream's result API) |
 | `DebiasedLassoResult` | debiased lasso estimates and intervals (hdfe-stream's result API) |
 | `StabilityResult` | selection probabilities and the stable set |

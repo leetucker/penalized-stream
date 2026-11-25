@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 
 import numpy as np
+from hdfe_stream.core.utils import single_blas
 
 from ._solver import (
     augmented,
@@ -89,10 +90,21 @@ def path_function(groups):
     return grouped
 
 
-def top_penalty(m, pf, l1_ratio, b0, groups):
+def top_penalty(m, pf, l1_ratio, b0, groups, gb=None):
     if groups is None:
         return lambda_grid(m, pf, l1_ratio, 1, None, b0)[0]
-    return group_lambda_max(group_basis(m, groups, pf), l1_ratio)
+    return group_lambda_max(gb if gb is not None else group_basis(m, groups, pf), l1_ratio)
+
+
+def path_lambdas(m, pf, l1_ratio, b0, groups, n_lambdas, lambda_min_ratio, gb=None):
+    """The default path: from the smallest penalty that keeps every penalized
+    coefficient at zero down to `lambda_min_ratio` of it."""
+    if groups is None:
+        return lambda_grid(m, pf, l1_ratio, n_lambdas, lambda_min_ratio, b0)
+    n_pen = int(np.sum((pf > 0) & m.usable))
+    ratio = lambda_min_ratio if lambda_min_ratio is not None else (
+        1e-4 if m.n > n_pen else 1e-2)
+    return top_penalty(m, pf, l1_ratio, b0, groups, gb) * np.geomspace(1.0, ratio, n_lambdas)
 
 
 def fit(design, *, l1_ratio, penalty, n_lambdas, lambda_min_ratio, standardize, tol,
@@ -109,28 +121,26 @@ def fit(design, *, l1_ratio, penalty, n_lambdas, lambda_min_ratio, standardize, 
                       f"effects and are dropped: {dropped}", stacklevel=3)
     b0 = unpenalized_start(m, pf)
     solve = path_function(groups)
+    # the full sample's group bases, shared by the top penalty, the fit and its df
+    gb = group_basis(m, groups, pf) if groups is not None else None
     if isinstance(penalty, (int, float)) and not isinstance(penalty, bool):
         if penalty < 0:
             raise ValueError("a penalty value must be nonnegative")
-        top = top_penalty(m, pf, l1_ratio, b0, groups)
+        top = top_penalty(m, pf, l1_ratio, b0, groups, gb)
         if penalty >= top:
             lambdas = np.array([float(penalty)])
         else:   # warm starts down to the value
             lambdas = np.geomspace(top, max(float(penalty), top * 1e-12), 20)
             lambdas[-1] = float(penalty)
-    elif groups is None:
-        lambdas = lambda_grid(m, pf, l1_ratio, n_lambdas, lambda_min_ratio, b0)
     else:
-        n_pen = int(np.sum((pf > 0) & m.usable))
-        ratio = lambda_min_ratio if lambda_min_ratio is not None else (
-            1e-4 if m.n > n_pen else 1e-2)
-        lambdas = top_penalty(m, pf, l1_ratio, b0, groups) * np.geomspace(1.0, ratio,
-                                                                        n_lambdas)
+        lambdas = path_lambdas(m, pf, l1_ratio, b0, groups, n_lambdas, lambda_min_ratio, gb)
     K = cp.n_splits
     do_cv = cv and K > 1 and design.n_folds > 1
 
     def one(f):
         if f is None:
+            if gb is not None:
+                return group_fit_path(m, lambdas, l1_ratio, pf, groups, tol, gb=gb)
             return solve(m, lambdas, l1_ratio, pf, tol)
         others = [i for i in range(K) if i != f]
         mf = moments(cp.excluding(f), cp.sums[others].sum(axis=0),
@@ -140,7 +150,8 @@ def fit(design, *, l1_ratio, penalty, n_lambdas, lambda_min_ratio, standardize, 
 
     jobs = [None] + (list(range(K)) if do_cv else [])
     workers = max(1, min(len(jobs), n_threads or 8))
-    with ThreadPoolExecutor(max_workers=workers) as ex:
+    # with several fits at once, the pool has the cores: BLAS on one thread
+    with single_blas(workers > 1), ThreadPoolExecutor(max_workers=workers) as ex:
         results = list(ex.map(one, jobs))
     beta, icpt_shifted, sweeps = results[0]
     t_solve = time.perf_counter() - t0
@@ -152,7 +163,7 @@ def fit(design, *, l1_ratio, penalty, n_lambdas, lambda_min_ratio, standardize, 
         df = np.array([enet_df(m, scaled[i], lam, l1_ratio, pf)
                        for i, lam in enumerate(lambdas)])
     else:
-        df = group_df(m, beta, lambdas, l1_ratio, pf, groups)
+        df = group_df(m, beta, lambdas, l1_ratio, pf, groups, gb)
     N = cp.n_obs if design.weights_type != "fweights" else float(cp.weight_sums.sum())
     extra = cp.k_fe + (0 if design.fe else 1)
     crit = _criteria(rss, m.W, N, df, k, extra)

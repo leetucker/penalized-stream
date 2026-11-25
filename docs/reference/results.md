@@ -15,6 +15,9 @@
 .. autoclass:: DoubleSelectionIV
    :members:
 
+.. autoclass:: SupScoreTest
+   :members:
+
 .. autoclass:: DoubleMLResult
    :members: theta_repeats
 

@@ -161,8 +161,15 @@ def build(fml: str, data: Any, *, unpenalized=None, weights=None,
         pilot = np.array([head[nm].drop_nulls().drop_nans().mean() or 0.0
                           for nm, _ in variables], dtype=float)
         pilot = np.where(np.isfinite(pilot), pilot, 0.0)
-        # leave a 0/1 indicator alone: its mean shift would gain nothing
-        shift = pilot
+        # leave a 0/1 indicator alone: centering it later loses at most
+        # log10(1 / (1 - p)) digits for a share p, and unshifted it stays
+        # sparse, so hdfe-stream forms its products from each row's nonzeros
+        def zero_one(col):
+            col = col.drop_nulls().drop_nans() if col.dtype.is_float() else col.drop_nulls()
+            return bool(((col == 0) | (col == 1)).all())
+
+        indicator = np.array([zero_one(head[nm]) for nm, _ in variables])
+        shift = np.where(indicator, 0.0, pilot)
         variables = [(nm, e - float(c)) for (nm, e), c in zip(variables, shift, strict=True)]
     opts = {k: v for k, v in options.items() if k in PASSTHROUGH}
     unknown = sorted(set(options) - set(PASSTHROUGH))
