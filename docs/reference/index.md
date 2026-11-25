@@ -10,6 +10,10 @@ Everything here is importable from `penalized_stream`.
 | `elastic_net_stream` | the elastic net |
 | `lasso_logit_stream` | the lasso logit |
 | `elastic_net_logit_stream` | the elastic-net logit |
+| `lasso_mlogit_stream` | the lasso multinomial logit |
+| `elastic_net_mlogit_stream` | the elastic-net multinomial logit |
+| `lasso_ologit_stream`, `lasso_oprobit_stream` | the lasso ordered logit and probit |
+| `elastic_net_ologit_stream`, `elastic_net_oprobit_stream` | the elastic-net ordered logit and probit |
 | **[Inference after selection](inference.md)** | |
 | `double_selection_stream` | post-double-selection for one or more treatments |
 | `double_selection_iv_stream` | post-double-selection with instruments |
@@ -20,6 +24,7 @@ Everything here is importable from `penalized_stream`.
 | **[Results](results.md)** | |
 | `PenalizedResult` | a penalized fit: the path, the chosen penalty, the selected predictors |
 | `PenalizedLogitResult` | a penalized logit |
+| `PenalizedCategoricalResult` | a penalized multinomial logit, or ordered logit or probit |
 | `DoubleSelection`, `DoubleSelectionIV` | what the selection steps chose (`result.double_selection`) |
 | `SupScoreTest` | the sup-score test and confidence set, robust to weak instruments |
 | `DoubleMLResult` | a double machine learning estimate (hdfe-stream's result API) |

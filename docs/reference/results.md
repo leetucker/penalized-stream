@@ -9,6 +9,9 @@
 .. autoclass:: PenalizedLogitResult
    :members:
 
+.. autoclass:: PenalizedCategoricalResult
+   :members:
+
 .. autoclass:: DoubleSelection
    :members:
 

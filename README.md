@@ -6,10 +6,12 @@ and inference after selection: post-double-selection (with instruments, too),
 double machine learning, the debiased lasso and stability selection
 (`lasso_stream`, `ridge_stream`, `elastic_net_stream`, `double_selection_stream`,
 `double_selection_iv_stream`, `double_ml_stream`, `debiased_lasso_stream`,
-`stability_selection_stream`); and the penalized logit, probit and Poisson
+`stability_selection_stream`); the penalized logit, probit and Poisson
 model, with post-double-selection for a binary outcome (`lasso_logit_stream`,
 `elastic_net_logit_stream`, `lasso_probit_stream`, `lasso_poisson_stream`, ...,
-`double_selection_logit_stream`).
+`double_selection_logit_stream`); and the penalized multinomial logit and
+ordered logit and probit (`lasso_mlogit_stream`,
+`lasso_ologit_stream`, `lasso_oprobit_stream`, ...).
 
 ```python
 from penalized_stream import lasso_stream, double_selection_stream
@@ -104,6 +106,19 @@ penalized.
   (from hdfe-stream's compact copy of it, not the source). glmnet's
   coefficients and cross-validation curves (the logit and Poisson; glmnet has
   no probit).
+- **The penalized multinomial logit and ordered logit and probit**
+  (`lasso_mlogit_stream`, `elastic_net_mlogit_stream`,
+  `lasso_ologit_stream`, `elastic_net_ologit_stream`,
+  `lasso_oprobit_stream`, `elastic_net_oprobit_stream`): with no
+  absorbed fixed effect or one, weights and unpenalized covariates, the penalty
+  chosen by cross-validation on the held-out deviance, an information
+  criterion, or given. The multinomial logit has a coefficient for every
+  outcome level and covariate, identified by the penalty, so the fit does not
+  depend on a base level: glmnet's `family = "multinomial"` (its ungrouped
+  penalty). The ordered model is ordinalNet's parallel cumulative logit or
+  probit, with unpenalized cutpoints. Each Newton step is one read of
+  logit-stream's stored rows, shared by every cross-validation model.
+  They need logit-stream (`pip install penalized-stream[logit]`).
 - **Post-double-selection for a binary outcome**
   (`double_selection_logit_stream`; Belloni, Chernozhukov and Wei 2016): a
   lasso logit of the outcome, a lasso of each treatment weighted by the
@@ -138,12 +153,15 @@ cross-validated lasso was several to many times faster than scikit-learn's
 - **More covariates than rows**, or more than about 20,000 covariates: the
   cross-products grow with the square of the width, and a solver that works on
   the rows (glmnet, scikit-learn, skglm) is the right tool.
-- **A penalized logit, probit or Poisson regression with several fixed
-  effects**: not yet available (they take no fixed effect or one); use
-  glmnet, glum or scikit-learn.
-- **The penalized logit on data that fit in memory, when speed matters
-  most**: it reads the data a couple of times per penalty, where glmnet
-  works on the rows in memory.
+- **A penalized logit, probit, Poisson, multinomial or ordered regression
+  with several fixed effects**: not yet available (they take no fixed effect
+  or one); use glmnet, glum or scikit-learn.
+- **A penalized logit, multinomial or ordered model on data that fit in
+  memory, when speed matters most**: it reads the data a couple of times per
+  penalty, where glmnet works on the rows in memory.
+- **The grouped multinomial lasso** (glmnet's `type.multinomial =
+  "grouped"`, a covariate in or out for every level at once), or ordinalNet's
+  semi-parallel and nonparallel ordered models: not available.
 - **Machine learning beyond linear models** (forests, boosting, neural nets).
 
 ## Conventions
@@ -164,17 +182,22 @@ pip install penalized-stream
 ```
 
 Python 3.10 or later. It installs hdfe-stream (0.13.0 or later), Polars,
-NumPy, SciPy and numba. Plots need matplotlib (`pip install penalized-stream[plot]`).
+NumPy, SciPy and numba. Plots need matplotlib (`pip install penalized-stream[plot]`),
+and the multinomial and ordered models logit-stream, 0.8.0 or later
+(`pip install penalized-stream[logit]`).
 
 ## Testing
 
 The tests compare with glmnet (lasso paths and cross-validation curves with
 weights, penalty factors and fixed effects; the binomial lasso and elastic
-net, with a fixed effect as dummies), scikit-learn (the elastic net and
+net, with a fixed effect as dummies; the multinomial lasso and elastic net,
+with weights and a fixed effect as dummies), ordinalNet (the ordered logit
+and probit, with weights and a fixed effect as dummies), scikit-learn (the elastic net and
 ridge), grpreg (the group lasso), hdm (`rlasso`, `rlassoEffect`, `rlassologit`, and
 its pieces for the logit's double selection), DoubleML
 (the partially linear model), hdi (`lasso.proj`), stabs (`stabsel`) and direct
 computations (the information criteria, the exact cross-validation with
 several fixed effects).
-The R comparisons need an R environment with glmnet and hdm; see
+The R comparisons need an R environment with glmnet, hdm and the other
+packages named here; see
 `tests/conftest.py`.

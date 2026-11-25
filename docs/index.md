@@ -4,9 +4,10 @@ Lasso, ridge and elastic net for data that do not fit in memory, with any
 number of absorbed fixed effects, cross-validated from one pass over the
 data, and inference after selection: post-double-selection (with
 instruments, too), double machine learning, the debiased lasso and stability
-selection; and the penalized logit, with post-double-selection for a binary
-outcome. Results are tested against R's glmnet, grpreg, hdm, hdi, stabs and
-DoubleML, and scikit-learn.
+selection; the penalized logit, with post-double-selection for a binary
+outcome; and the penalized multinomial logit and ordered logit and probit.
+Results are tested against R's glmnet, grpreg, hdm, hdi, stabs, ordinalNet
+and DoubleML, and scikit-learn.
 
 ```python
 from penalized_stream import double_selection_stream, lasso_stream
@@ -58,12 +59,12 @@ Use something else when:
   predictors: the cross-products grow with the square of the width, and a
   solver that works on the rows (glmnet, scikit-learn, skglm) is the right
   tool.
-- **You need a penalized logit, probit or Poisson regression with several
-  fixed effects**: not yet available (they take no fixed effect or one); use
-  glmnet, glum or scikit-learn.
-- **You fit a penalized logit to data that fit in memory, and speed matters
-  most**: it reads the data a few times per penalty, where glmnet works on
-  the rows in memory.
+- **You need a penalized logit, probit, Poisson, multinomial or ordered
+  regression with several fixed effects**: not yet available (they take no
+  fixed effect or one); use glmnet, glum or scikit-learn.
+- **You fit a penalized logit, multinomial or ordered model to data that fit
+  in memory, and speed matters most**: it reads the data a few times per
+  penalty, where glmnet works on the rows in memory.
 - **You want machine learning beyond linear models** (forests, boosting,
   neural nets).
 

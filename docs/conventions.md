@@ -123,3 +123,67 @@ qnorm(1 - gamma / (2p))` is `penalty = lambda0 / (2n)` here, with c = 1.1
 and gamma = 0.1 / log n. hdm's own default is c = 0.5 when `post = FALSE`.
 Selected coefficients are the lasso's; refit them with hdfe-stream's
 `feglm_stream` for post-lasso estimates.
+
+## The penalized multinomial logit
+
+`lasso_mlogit_stream` and `elastic_net_mlogit_stream`
+minimize
+
+    -(1/W) sum_i w_i loglik_i + penalty * sum_j sum_l (l1_ratio |b_lj| + (1 - l1_ratio)/2 b_lj^2)
+
+over standardized covariates, with a coefficient b_lj for every outcome
+level l and covariate j: glmnet's `family = "multinomial"` objective with
+`type.multinomial = "ungrouped"` (its default), so `penalty` is glmnet's
+`lambda` and `l1_ratio` its `alpha`. Only the differences between levels'
+coefficients enter the probabilities; the penalty picks the coefficients
+themselves, as glmnet's symmetric parametrization does, so the fit does not
+depend on which level comes first. With the lasso and an even number of
+levels, a covariate's coefficients can be shifted together over a range of
+values without changing the objective: the differences between levels are
+unique, the coefficients need not be. The intercepts, and the coefficients
+of unpenalized covariates, which the penalty does not identify, are
+centered to sum to zero over the levels; glmnet's intercepts can differ from
+them by a shift common to the levels.
+
+Packages with a base level (logit-stream's `mlogit_stream`, Stata's
+`mlogit`, R's `nnet::multinom`) report the differences b_l - b_base. With a
+fixed effect, the result equals glmnet's with the fixed effect's indicators
+unpenalized and no intercept, passing glmnet `lambda * k / (k + G)` as for
+the binary logit. scikit-learn's `LogisticRegression` with an L1 penalty
+and the multinomial loss uses the same symmetric form, with
+`C = 1 / (n * penalty)` and the covariates unscaled.
+
+The cross-validated error is the held-out mean multinomial deviance,
+-2 log-likelihood per unit of weight (glmnet's `type.measure = "deviance"`).
+The information criteria count a covariate with n nonzero coefficients as
+min(n, J - 1) parameters, J the number of levels, plus the J - 1 intercepts
+or the fixed effect's free group effects.
+
+With a fixed effect, a group whose rows never have some level gets an
+effect of minus infinity for that level: probability zero, as an unpenalized
+fit gives it. A fold's model leaves a group out if its held-out rows have a
+level its training rows do not.
+
+## The penalized ordered logit and probit
+
+`lasso_ologit_stream`, `lasso_oprobit_stream` and their
+elastic-net forms fit P(y <= j) = F(cut_j - x'b) with F the logistic or
+normal distribution function, minimizing the same objective with one
+coefficient per covariate and the cutpoints unpenalized: ordinalNet's
+`family = "cumulative"` with `parallelTerms = TRUE` and
+`nonparallelTerms = FALSE`. `penalty` is ordinalNet's `lambda` and
+`l1_ratio` its `alpha`. ordinalNet writes the model as F(c_j + x'b), so its
+slopes are this package's with the opposite sign, and its intercepts are
+the cutpoints.
+
+ordinalNet takes weights through a matrix outcome (each row's weight in its
+level's column), and standardizes the covariates without them; with
+weights, pass both packages `standardize=False`, or expect the penalty to
+weigh the covariates slightly differently.
+
+With a fixed effect, each group has a location a_g, P(y <= j) =
+F(cut_j - x'b - a_g), and the first cutpoint is 0. ordinalNet's equivalent
+has the group indicators (one dropped) unpenalized: a_g = -(c_1 + d_g) and
+cut_j = c_j - c_1, with d the indicators' coefficients. A group whose rows
+are all at the lowest level, or all at the highest, has an infinite location
+and is dropped.

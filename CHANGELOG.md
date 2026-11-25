@@ -62,6 +62,20 @@ The first release.
   cross-validation model, with the products formed from each row's nonzeros for a
   design of indicators; two to five reads per penalty. Returns a
   `PenalizedLogitResult`, with `predict()` means (probabilities) and `fixef()`.
+- **`lasso_mlogit_stream`, `elastic_net_mlogit_stream`,
+  `lasso_ologit_stream`, `elastic_net_ologit_stream`,
+  `lasso_oprobit_stream`, `elastic_net_oprobit_stream`**: the
+  penalized multinomial logit and ordered logit and probit, with no absorbed fixed
+  effect or one, weights and unpenalized covariates. The multinomial logit has a
+  coefficient for every outcome level and covariate, identified by the penalty
+  (glmnet's `family = "multinomial"`, ungrouped); the ordered models are
+  ordinalNet's parallel cumulative logit and probit, with the cutpoints unpenalized.
+  The penalty is chosen by cross-validation on the held-out deviance, an information
+  criterion, or given. Fitted by proximal Newton on logit-stream's stored rows
+  (`logit_stream.core`, logit-stream 0.8.0, the `logit` extra): each step is one
+  read of the data, shared by every cross-validation model. Returns a
+  `PenalizedCategoricalResult`, with `predict()` probabilities for every level and
+  `fixef()`.
 - **`double_selection_logit_stream`**: post-double-selection for a binary outcome
   (Belloni, Chernozhukov and Wei 2016): a lasso logit of the outcome, a weighted lasso
   of each treatment, and a final logit (hdfe-stream's `feglm_stream`) on the union,

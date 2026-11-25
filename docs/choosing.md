@@ -28,6 +28,8 @@ If you only want a place to start, go to [A starting point](#a-starting-point).
 | Group lasso | `lasso_stream(groups="factors")` | each group's coefficients together | categorical predictors that should enter or leave whole |
 | Lasso logit or probit | `lasso_logit_stream`, `elastic_net_logit_stream`, `lasso_probit_stream`, `elastic_net_probit_stream` | as the lasso and elastic net | a binary outcome |
 | Lasso Poisson | `lasso_poisson_stream`, `elastic_net_poisson_stream` | as the lasso and elastic net | a count |
+| Lasso multinomial logit | `lasso_mlogit_stream`, `elastic_net_mlogit_stream` | as the lasso and elastic net, on each level's coefficient | an outcome with unordered levels |
+| Lasso ordered logit or probit | `lasso_ologit_stream`, `elastic_net_ologit_stream`, `lasso_oprobit_stream`, `elastic_net_oprobit_stream` | as the lasso and elastic net; the cutpoints are not penalized | an outcome with ordered levels |
 
 ### The lasso
 

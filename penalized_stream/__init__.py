@@ -15,6 +15,15 @@ _stream_limits.apply_scheduler_defaults()
 
 from ._sup_score import SupScoreTest
 from .api import elastic_net_stream, lasso_stream, ridge_stream
+from .categorical import (
+    PenalizedCategoricalResult,
+    elastic_net_mlogit_stream,
+    elastic_net_ologit_stream,
+    elastic_net_oprobit_stream,
+    lasso_mlogit_stream,
+    lasso_ologit_stream,
+    lasso_oprobit_stream,
+)
 from .debiased import DebiasedLassoResult, debiased_lasso_stream
 from .double_ml import DoubleMLResult, double_ml_stream
 from .double_selection import DoubleSelection, double_selection_stream
@@ -40,6 +49,7 @@ __all__ = [
     "DoubleMLResult",
     "DoubleSelection",
     "DoubleSelectionIV",
+    "PenalizedCategoricalResult",
     "PenalizedLogitResult",
     "PenalizedResult",
     "StabilityResult",
@@ -50,11 +60,17 @@ __all__ = [
     "double_selection_logit_stream",
     "double_selection_stream",
     "elastic_net_logit_stream",
+    "elastic_net_mlogit_stream",
+    "elastic_net_ologit_stream",
+    "elastic_net_oprobit_stream",
     "elastic_net_poisson_stream",
     "elastic_net_probit_stream",
     "elastic_net_stream",
     "etable",
     "lasso_logit_stream",
+    "lasso_mlogit_stream",
+    "lasso_ologit_stream",
+    "lasso_oprobit_stream",
     "lasso_poisson_stream",
     "lasso_probit_stream",
     "lasso_stream",

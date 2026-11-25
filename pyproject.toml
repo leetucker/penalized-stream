@@ -63,12 +63,16 @@ docs = [
     "sphinx-copybutton>=0.5",
     "sphinx-design>=0.6",
 ]
+# the penalized multinomial logit and ordered logit and probit
+# (logit_stream.core; 0.8.0: its stable names)
+logit = ["logit-stream>=0.8.0"]
 # plot_path and plot_cv
 plot = ["matplotlib>=3.7"]
 test = [
     "pytest>=7.0",
     "scikit-learn>=1.5",
     "matplotlib>=3.7",
+    "logit-stream>=0.8.0",
 ]
 
 [tool.setuptools.packages.find]

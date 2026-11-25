@@ -24,4 +24,16 @@ hdfe-stream's options (`workdir`, `n_threads`, `max_memory_gb`, ...).
 .. autofunction:: lasso_poisson_stream
 
 .. autofunction:: elastic_net_poisson_stream
+
+.. autofunction:: lasso_mlogit_stream
+
+.. autofunction:: elastic_net_mlogit_stream
+
+.. autofunction:: lasso_ologit_stream
+
+.. autofunction:: elastic_net_ologit_stream
+
+.. autofunction:: lasso_oprobit_stream
+
+.. autofunction:: elastic_net_oprobit_stream
 ```
