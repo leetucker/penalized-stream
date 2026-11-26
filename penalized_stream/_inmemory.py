@@ -300,12 +300,54 @@ def _finite_diff(A, A0):
     return out
 
 
+@nb.njit(cache=True)
+def _column_groups(indptr, indices, f, w, cols, k, G):
+    """For each column of `cols`, the groups its rows (those with weight)
+    fall in: (ptr (k + 1), groups), a column's groups[ptr[c]:ptr[c + 1]]."""
+    mark = np.full(G, -1, np.int64)
+    cnt = np.zeros(k + 1, np.int64)
+    for ci in range(cols.shape[0]):
+        c = cols[ci]
+        for t in range(indptr[c], indptr[c + 1]):
+            i = indices[t]
+            g = f[i]
+            if w[i] > 0.0 and mark[g] != c:
+                mark[g] = c
+                cnt[c + 1] += 1
+    ptr = np.cumsum(cnt)
+    out = np.empty(ptr[k], np.int64)
+    mark[:] = -1
+    fill = ptr[:k].copy()
+    for ci in range(cols.shape[0]):
+        c = cols[ci]
+        for t in range(indptr[c], indptr[c + 1]):
+            i = indices[t]
+            g = f[i]
+            if w[i] > 0.0 and mark[g] != c:
+                mark[g] = c
+                out[fill[c]] = g
+                fill[c] += 1
+    return ptr, out
+
+
 @nb.njit(cache=True, nogil=True)
 def _mnl_solve(indptr, indices, values, y, w, f, gptr, grows, has_fe, B, A, free, pen, sym,
                s, pf, cols, lam, l1, grouped, Wm, tol, inner_tol, max_outer, ic):
     """Model state B (k x J coefficients) and A (G x J effects) to the
     minimum at `lam` over the blocks `cols` (others held): returns the
     outer iterations and the inner sweeps.
+
+    With a fixed effect each column is centered within the groups, on its
+    group means weighted by the curvature: M_gc = H_g^+ S_gc, with H_g the
+    group's curvature sum_g W_i and S_gc = sum_g x_ic W_i (J x J each). So
+    centered, a column is orthogonal to the groups' indicators in the
+    curvature, each group's effects take their exact step (H_g^+ times the
+    group's total residual) once per outer iteration, and the columns'
+    coordinate descent does not contend with the effects: a column's block
+    gradient gains -sum_g M_gc' (R_g - T_g), with R_g the group's total
+    residual at the iteration's start and T_g = sum_c S_gc db_c, and its
+    curvature sum x^2 W - sum_g S_gc H_g^+ S_gc; each update moves T_g and the
+    effects' change o_g -= M_gc db.
 
     With an intercept (column `ic`, no fixed effect) the covariates are
     centered: each column's block is solved in x - mean(x),
@@ -344,7 +386,6 @@ def _mnl_solve(indptr, indices, values, y, w, f, gptr, grows, has_fe, B, A, free
     r = np.empty((n, J))
     Hc = np.zeros((J, J))
     gc = np.zeros(J)
-    d = np.zeros(J)
     db = np.zeros(J)
     e = np.zeros(J)
     x0 = np.zeros(J)
@@ -365,6 +406,20 @@ def _mnl_solve(indptr, indices, values, y, w, f, gptr, grows, has_fe, B, A, free
     HB = np.zeros((ANDERSON + 1, k, J))
     HA = np.zeros((ANDERSON + 1, G, J))
     nh = 0
+    # with a fixed effect: each column's groups, and per (column, group) its
+    # sum x W and its centering matrix; each group's total residual, T_g and
+    # the effects' change
+    if has_fe:
+        cgp, cgg = _column_groups(indptr, indices, f, w, cols, k, G)
+    else:
+        cgp, cgg = np.zeros(k + 1, np.int64), np.zeros(0, np.int64)
+    cgS = np.zeros((cgg.shape[0], J, J))
+    cgM = np.zeros((cgg.shape[0], J, J))
+    pos = np.zeros(G, np.int64)
+    Sg = np.zeros((J, J))
+    Rg = np.zeros((G, J))
+    Tg = np.zeros((G, J))
+    og = np.zeros((G, J))
     # an inexact Newton iteration: each outer iteration's quadratic is solved
     # only as accurately as the iteration's progress warrants (1% of the last
     # step's size, never looser than the outer tolerance), and the iteration
@@ -453,6 +508,10 @@ def _mnl_solve(indptr, indices, values, y, w, f, gptr, grows, has_fe, B, A, free
             Hc[:, :] = 0.0
             S_c = Sx[c]
             S_c[:, :] = 0.0
+            if has_fe:
+                for idx in range(cgp[c], cgp[c + 1]):
+                    pos[cgg[idx]] = idx
+                    cgS[idx, :, :] = 0.0
             for t in range(indptr[c], indptr[c + 1]):
                 i = indices[t]
                 wi = w[i]
@@ -460,6 +519,8 @@ def _mnl_solve(indptr, indices, values, y, w, f, gptr, grows, has_fe, B, A, free
                     continue
                 xs = values[t] * wi
                 xx = values[t] * xs
+                if has_fe:
+                    Sg = cgS[pos[f[i]]]
                 for lv in range(J):
                     pl = pc[i, lv]
                     for m in range(lv, J):
@@ -467,10 +528,27 @@ def _mnl_solve(indptr, indices, values, y, w, f, gptr, grows, has_fe, B, A, free
                         Hc[lv, m] += xx * wlm
                         if center:
                             S_c[lv, m] += xs * wlm
+                        if has_fe:
+                            Sg[lv, m] += xs * wlm
             for lv in range(J):
                 for m in range(lv + 1, J):
                     Hc[m, lv] = Hc[lv, m]
                     S_c[m, lv] = S_c[lv, m]
+            if has_fe:
+                # centered within the groups: M_gc = H_g^+ S_gc, and the
+                # curvature less sum_g S_gc M_gc
+                for idx in range(cgp[c], cgp[c + 1]):
+                    g = cgg[idx]
+                    Sg = cgS[idx]
+                    for lv in range(J):
+                        for m in range(lv + 1, J):
+                            Sg[m, lv] = Sg[lv, m]
+                    if not gfree[g]:
+                        cgM[idx, :, :] = 0.0
+                        continue
+                    Mg = PA[g] @ Sg
+                    cgM[idx] = Mg
+                    Hc -= Sg @ Mg
             if center:
                 mc = mean[c]
                 for lv in range(J):
@@ -480,32 +558,24 @@ def _mnl_solve(indptr, indices, values, y, w, f, gptr, grows, has_fe, B, A, free
             for lv in range(J):
                 for m in range(J):
                     Q[c, lv, m] = Hc[lv, m] / (sc * sc * Wm)
+        if has_fe:
+            # the groups' effects: their exact step, which the centered
+            # columns do not change
+            Rg[:, :] = 0.0
+            Tg[:, :] = 0.0
+            for i in range(n):
+                if w[i] > 0.0:
+                    for lv in range(J):
+                        Rg[f[i], lv] += r[i, lv]
+            for g in range(G):
+                if gfree[g]:
+                    og[g] = PA[g] @ Rg[g]
+                else:
+                    og[g, :] = 0.0
         # the inner problem: block coordinate descent on the quadratic at p
         for _sweep in range(100_000):
             sweeps += 1
             dmax = 0.0
-            if has_fe:
-                for g in range(G):
-                    if not gfree[g]:
-                        continue
-                    lo, hi = gptr[g], gptr[g + 1]
-                    gc[:] = 0.0
-                    for t in range(lo, hi):
-                        i = grows[t]
-                        for lv in range(J):
-                            gc[lv] += r[i, lv]
-                    for lv in range(J):
-                        acc = 0.0
-                        for m in range(J):
-                            acc += PA[g, lv, m] * gc[m]
-                        d[lv] = acc
-                    for lv in range(J):
-                        if d[lv] != 0.0:
-                            A[g, lv] += d[lv]
-                            v = hdA[g, lv] * d[lv] * d[lv]
-                            if v > dmax:
-                                dmax = v
-                    _residual_update(r, pc, w, grows, values, True, lo, hi, d, J)
             for ci in range(cols.shape[0]):
                 c = cols[ci]
                 if center and c == ic:
@@ -527,6 +597,14 @@ def _mnl_solve(indptr, indices, values, y, w, f, gptr, grows, has_fe, B, A, free
                     for lv in range(J):
                         gc[lv] += x * r[i, lv]
                 sc = s[c]
+                if has_fe:
+                    for idx in range(cgp[c], cgp[c + 1]):
+                        g = cgg[idx]
+                        for lv in range(J):
+                            acc = 0.0
+                            for m in range(J):
+                                acc += cgM[idx, m, lv] * (Rg[g, m] - Tg[g, m])
+                            gc[lv] -= acc
                 if center:
                     mc = mean[c]
                     for lv in range(J):
@@ -568,6 +646,11 @@ def _mnl_solve(indptr, indices, values, y, w, f, gptr, grows, has_fe, B, A, free
                             dmax = v
                 if any_change:
                     _residual_update(r, pc, w, indices, values, False, indptr[c], indptr[c + 1], db, J)
+                    if has_fe:
+                        for idx in range(cgp[c], cgp[c + 1]):
+                            g = cgg[idx]
+                            Tg[g] += cgS[idx] @ db
+                            og[g] -= cgM[idx] @ db
                     if center:
                         for lv in range(J):
                             acc = 0.0
@@ -583,6 +666,12 @@ def _mnl_solve(indptr, indices, values, y, w, f, gptr, grows, has_fe, B, A, free
             # the intercept's change: the common change, less the centering's
             for lv in range(J):
                 B[ic, lv] = B0[ic, lv] + o[lv]
+        if has_fe:
+            for g in range(G):
+                if gfree[g]:
+                    for lv in range(J):
+                        if np.isfinite(A0[g, lv]):
+                            A[g, lv] = A0[g, lv] + og[g, lv]
         deta = _eta(indptr, indices, values, B - B0, _finite_diff(A, A0), f, has_fe, n)
         # the step's size, weighted by the curvature (the streamed solver's test)
         dB = B - B0

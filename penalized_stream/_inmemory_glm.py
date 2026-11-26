@@ -48,7 +48,7 @@ import numba as nb
 import numpy as np
 from hdfe_stream.core.kernels_newton import LOGIT, POISSON, PROBIT, row_terms
 
-from ._inmemory import ANDERSON, MAX_STALE, last_level_cache_bytes
+from ._inmemory import ANDERSON, MAX_STALE, _column_groups, last_level_cache_bytes
 
 FAMILIES = {"logit": LOGIT, "probit": PROBIT, "poisson": POISSON}
 # the largest change in a group effect a step starts from (as the streamed solver's)
@@ -116,36 +116,6 @@ def _penalty(b, pen, s, pf, lam, l1):
             z = b[c] * s[c]
             out += pf[c] * (l1 * abs(z) + (1.0 - l1) / 2.0 * z * z)
     return lam * out
-
-
-@nb.njit(cache=True)
-def _column_groups(indptr, indices, f, w, cols, k, G):
-    """For each column of `cols`, the groups its rows (those with weight)
-    fall in: (ptr (k + 1), groups), a column's groups[ptr[c]:ptr[c + 1]]."""
-    mark = np.full(G, -1, np.int64)
-    cnt = np.zeros(k + 1, np.int64)
-    for ci in range(cols.shape[0]):
-        c = cols[ci]
-        for t in range(indptr[c], indptr[c + 1]):
-            i = indices[t]
-            g = f[i]
-            if w[i] > 0.0 and mark[g] != c:
-                mark[g] = c
-                cnt[c + 1] += 1
-    ptr = np.cumsum(cnt)
-    out = np.empty(ptr[k], np.int64)
-    mark[:] = -1
-    fill = ptr[:k].copy()
-    for ci in range(cols.shape[0]):
-        c = cols[ci]
-        for t in range(indptr[c], indptr[c + 1]):
-            i = indices[t]
-            g = f[i]
-            if w[i] > 0.0 and mark[g] != c:
-                mark[g] = c
-                out[fill[c]] = g
-                fill[c] += 1
-    return ptr, out
 
 
 @nb.njit(cache=True, nogil=True, error_model="numpy")
