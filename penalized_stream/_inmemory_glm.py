@@ -32,9 +32,9 @@ model's c x c information, about (nonzeros per row)^2 / 2 additions per row,
 scattered over a matrix that at a thousand columns no longer stays in
 cache, and then solves on it, at a cost of c^2 per sweep whatever the
 number of rows; a coordinate-descent sweep over the rows costs only the
-design's nonzeros. Past the CPU's cache the rows' state is read from memory
-for every column, and the streamed solver, which reads the rows in order,
-wins again (`prefers_in_memory`).
+design's nonzeros. On a narrow design with many rows the rows' state no
+longer stays in cache, and the streamed solver, which reads the rows in
+order, wins again (`prefers_in_memory`).
 
 The objective, the standardization, the path, the screening and the
 cross-validation are the streamed solver's (`_logit`): this module replaces
@@ -48,7 +48,7 @@ import numba as nb
 import numpy as np
 from hdfe_stream.core.kernels_newton import LOGIT, POISSON, PROBIT, row_terms
 
-from ._inmemory import ANDERSON, MAX_STALE, _column_groups, last_level_cache_bytes
+from ._inmemory import ANDERSON, MAX_STALE, _column_groups
 
 FAMILIES = {"logit": LOGIT, "probit": PROBIT, "poisson": POISSON}
 # the largest change in a group effect a step starts from (as the streamed solver's)
@@ -118,6 +118,23 @@ def _penalty(b, pen, s, pf, lam, l1):
     return lam * out
 
 
+@nb.njit(cache=True, inline="always")
+def _quadratic(r0, rho, hc, f, ogs, og, Wm, n):
+    """The Newton quadratic in the centered columns, at the coefficients
+    whose working residual is rho (r0 at the iteration's start): with
+    deta_i = (r0_i - rho_i) / h_i the rows' change from the columns and
+    ogs_g - og_g their groups' centering shift, -sum r0 dt + 1/2 sum h dt^2
+    over dt the centered change, per unit of weight."""
+    q = 0.0
+    for i in range(n):
+        h = hc[i]
+        if h > 0.0:
+            g = f[i]
+            dt = (r0[i] - rho[i]) / h - (ogs[g] - og[g])
+            q += -r0[i] * dt + 0.5 * h * dt * dt
+    return q / Wm
+
+
 @nb.njit(cache=True, nogil=True, error_model="numpy")
 def _glm_solve(family, indptr, indices, values, y, w, f, has_fe, b, a, pen, s, pf, cols,
                lam, l1, Wm, tol, inner_tol, max_outer):
@@ -162,6 +179,19 @@ def _glm_solve(family, indptr, indices, values, y, w, f, has_fe, b, a, pen, s, p
     nh = 0
     deta = np.zeros(n)
     et = np.zeros(n)
+    # the inner extrapolation's history (the columns' coefficients after each
+    # sweep) and its trial point
+    nc = cols.shape[0]
+    HI = np.zeros((ANDERSON + 1, nc))
+    be = np.zeros(nc)
+    bt_e = b.copy()
+    r0 = np.zeros(n)
+    rho_e = np.zeros(n)
+    ogs = np.zeros(G)
+    og_e = np.zeros(G)
+    og_prev = np.zeros(G)
+    Tg_e = np.zeros(G)
+    nhi = 0
     # each row's score and information at eta, when the line search has
     # already computed them there, and its buffers for a trial point
     rcur = np.zeros(n)
@@ -237,7 +267,10 @@ def _glm_solve(family, indptr, indices, values, y, w, f, has_fe, b, a, pen, s, p
         # do not change
         for g in range(G):
             og[g] = Rg[g] / Wg[g] if gfree[g] else 0.0
+            ogs[g] = og[g]
             Tg[g] = 0.0
+        r0[:] = r
+        nhi = 0
         # the inner problem: coordinate descent over the centered columns,
         # with Friedman, Hastie and Tibshirani's (2010) active-set strategy
         # -- a sweep over every column, then sweeps over the nonzero
@@ -247,6 +280,7 @@ def _glm_solve(family, indptr, indices, values, y, w, f, has_fe, b, a, pen, s, p
         for _sweep in range(100_000):
             sweeps += 1
             dmax = 0.0
+            og_prev[:] = og
             for ci in range(cols.shape[0]):
                 c = cols[ci]
                 if not full and b[c] == 0.0 and pen[c]:
@@ -291,12 +325,87 @@ def _glm_solve(family, indptr, indices, values, y, w, f, has_fe, b, a, pen, s, p
                     Tg[g] += cgS[idx] * db
                     og[g] -= cgm[idx] * db
                 b[c] = v / sc
+            # the effects' implied change over the sweep: the columns' small
+            # changes can add up to a drift of the effects (a factor's
+            # levels moving together), which coordinate descent is slow to
+            # finish and which the sweep's test must count
+            for g in range(G):
+                if gfree[g]:
+                    d = og[g] - og_prev[g]
+                    v = Wg[g] / Wm * d * d
+                    if v > dmax:
+                        dmax = v
             if dmax < itol:
                 if full:
                     break
                 full = True
-            else:
-                full = False
+                continue
+            full = False
+            # Anderson extrapolation of the sweeps (Bertrand and Massias
+            # 2021): on the quadratic, coordinate descent converges linearly
+            # along a few directions; every ANDERSON + 1 sweeps, extrapolate
+            # the columns' coefficients, kept if the quadratic is lower
+            for ci in range(nc):
+                HI[nhi, ci] = b[cols[ci]]
+            nhi += 1
+            if nhi < ANDERSON + 1:
+                continue
+            nhi = 0
+            Mi = np.zeros((ANDERSON, ANDERSON))
+            for i_ in range(ANDERSON):
+                for j_ in range(i_, ANDERSON):
+                    acc = 0.0
+                    for ci in range(nc):
+                        acc += (HI[i_ + 1, ci] - HI[i_, ci]) * (HI[j_ + 1, ci] - HI[j_, ci])
+                    Mi[i_, j_] = acc
+                    Mi[j_, i_] = acc
+            tr = 0.0
+            for i_ in range(ANDERSON):
+                tr += Mi[i_, i_]
+            if not tr > 0.0:
+                continue
+            for i_ in range(ANDERSON):
+                Mi[i_, i_] += 1e-10 * tr
+            z = np.linalg.solve(Mi, np.ones(ANDERSON))
+            zs = np.sum(z)
+            if zs == 0.0 or not np.all(np.isfinite(z)):
+                continue
+            cw = z / zs
+            # the extrapolated coefficients' working residual, centering
+            # shifts and T, from the iteration's start
+            for ci in range(nc):
+                acc = 0.0
+                for i_ in range(ANDERSON):
+                    acc += cw[i_] * HI[i_ + 1, ci]
+                be[ci] = acc
+            for i in range(n):
+                rho_e[i] = r0[i]
+            for g in range(G):
+                og_e[g] = ogs[g]
+                Tg_e[g] = 0.0
+            for ci in range(nc):
+                c = cols[ci]
+                dbc = be[ci] - b0[c]
+                if dbc == 0.0:
+                    continue
+                for t in range(indptr[c], indptr[c + 1]):
+                    i = indices[t]
+                    rho_e[i] -= hc[i] * values[t] * dbc
+                for idx in range(cgp[c], cgp[c + 1]):
+                    g = cgg[idx]
+                    Tg_e[g] += cgS[idx] * dbc
+                    og_e[g] -= cgm[idx] * dbc
+            for ci in range(nc):
+                bt_e[cols[ci]] = be[ci]
+            q_e = (_quadratic(r0, rho_e, hc, f, ogs, og_e, Wm, n)
+                   + _penalty(bt_e, pen, s, pf, lam, l1))
+            q_c = _quadratic(r0, r, hc, f, ogs, og, Wm, n) + _penalty(b, pen, s, pf, lam, l1)
+            if np.isfinite(q_e) and q_e < q_c:
+                for ci in range(nc):
+                    b[cols[ci]] = be[ci]
+                r[:] = rho_e
+                og[:] = og_e
+                Tg[:] = Tg_e
         # the step, and its size weighted by the curvature (the streamed
         # solver's test)
         crit = 0.0
@@ -500,35 +609,27 @@ class GLMRows:
         self.gptr = np.searchsorted(self.f[order], np.arange(G + 1)).astype(np.int64)
 
 
-# the most per-row state, over the models that run at once, the in-memory
-# solver is chosen for on a narrow design, whatever cache the machine reports;
-# and the number of covariates from which it is chosen at any number of rows.
-# Measured (5-fold cross-validation, an 8-core laptop with a 12 MB cache): on
-# 150 to 270 covariates the solvers cross over at about 150,000 rows (logit)
-# to 300,000 (Poisson), where the streamed solver's passes are cheap and the
-# in-memory solver's working state no longer stays in cache; on about 1,000
-# covariates the in-memory solver is 10 to 70 times faster at every size
-# tried (10,000 to a million rows), where each model's information, c x c,
-# no longer fits in a core's cache and its solves cost c^2 per sweep
-MAX_STATE_BYTES = 12 * 2 ** 20
+# the most rows the in-memory solver is chosen for on a narrow design, and the
+# number of covariates from which it is chosen at any number of rows.
+# Measured (5-fold cross-validation): on 150 to 270 covariates the solvers
+# cross over at about 400,000 to 500,000 rows on an 8-core laptop and at about
+# 150,000 to 200,000 on a 16-vCPU server (whose threads speed the streamed
+# solver's passes; the in-memory solver runs one thread per model), where
+# coordinate descent over the rows, which reads each row's state once per
+# column it is in, no longer stays in cache and the streamed solver's passes
+# are cheap; on about 1,000 covariates the in-memory solver was 17 to 130
+# times faster from 10,000 rows to 100,000, where each model's information,
+# c x c, no longer fits in a core's cache and its solves cost c^2 per sweep.
+# The cutoff is between the two machines' crossovers: at most about 20% from
+# the faster solver on either.
+MAX_ROWS = 200_000
 WIDE_COLUMNS = 512
 
 
-def state_bytes(ld, n_models):
-    """The per-row state of the models that run at once (one thread each):
-    the working residual and the information the curvature is at, 16 bytes
-    per row and model."""
-    import numba as nb
-    return 2 * ld.n_obs * 8 * max(1, min(n_models, nb.get_num_threads()))
-
-
-def prefers_in_memory(ld, n_models):
+def prefers_in_memory(ld):
     """Whether the in-memory solver should be the faster: on a wide design
-    (at least WIDE_COLUMNS covariates), or when the models' per-row state fits
-    in the last-level cache, up to MAX_STATE_BYTES."""
-    if len(ld.names) >= WIDE_COLUMNS:
-        return True
-    return state_bytes(ld, n_models) <= min(last_level_cache_bytes(), MAX_STATE_BYTES)
+    (at least WIDE_COLUMNS covariates), or on at most MAX_ROWS rows."""
+    return len(ld.names) >= WIDE_COLUMNS or ld.n_obs <= MAX_ROWS
 
 
 def memory_gb(ld, n_models):

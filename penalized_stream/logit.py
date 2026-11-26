@@ -125,7 +125,7 @@ def _choose_solver(solver, model, n_folds, options):
     """`solver`, with ``"auto"`` the in-memory solver when its rows fit the
     memory budget (``max_memory_gb``, else the machine's available memory)
     and it should be the faster (`_inmemory_glm.prefers_in_memory`: a wide
-    design, or few enough rows), else the streamed one."""
+    design, or at most 200,000 rows), else the streamed one."""
     if solver != "auto":
         return solver
     from hdfe_stream.core.resources import MemoryBudget
@@ -133,7 +133,7 @@ def _choose_solver(solver, model, n_folds, options):
     from ._inmemory_glm import memory_gb, prefers_in_memory
     n_models = 1 + (n_folds or 0)
     budget = MemoryBudget(options.get("max_memory_gb"), options.get("memory_reserve"))
-    fast = prefers_in_memory(model.ld, n_models)
+    fast = prefers_in_memory(model.ld)
     return "in_memory" if fast and budget.fits(memory_gb(model.ld, n_models)) else "streaming"
 
 
@@ -267,13 +267,12 @@ _DOC = """
         the rows fit within ``max_memory_gb`` (else the machine's available
         memory) and either the design has at least 512 covariates (where the
         streamed solver's information matrices are costly: with about 1,000
-        indicator columns the in-memory solver was 10 to 70 times faster from
-        10,000 rows to a million) or the per-row state of the models fit at
-        once, 16 bytes per row and model, fits in the CPU's last-level cache
-        and in 12 MB (about 130,000 rows with 5-fold cross-validation).
+        indicator columns the in-memory solver was 17 to 130 times faster
+        from 10,000 rows to 100,000) or there are at most 200,000 rows.
         Otherwise it streams. On narrow designs the solvers cross over at
-        about 150,000 to 300,000 rows on a laptop; near there, setting the
-        solver can be faster than ``"auto"``.
+        about 400,000 to 500,000 rows on an 8-core laptop and 150,000 to
+        200,000 on a 16-vCPU server; between those, setting the solver can be
+        faster than ``"auto"``.
     **options
         Options for the stored rows: ``workdir``, ``storage``, ``dtype``,
         ``block_mb``, ``chunk_mb``, ``max_memory_gb``, ``verbose``; and

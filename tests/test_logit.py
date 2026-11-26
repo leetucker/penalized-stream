@@ -175,12 +175,8 @@ def test_auto_solver(workdir, monkeypatch):
     df, rhs = _logit_data(n=500, seed=7)
     kw = dict(penalty="aic", n_lambdas=5, workdir=workdir)
     assert lasso_logit_stream(f"y ~ {rhs}", df, **kw).diagnostics["solver"] == "in_memory"
-    # the models' per-row state larger than the cache, or than the cap on it:
-    # streamed
-    monkeypatch.setattr(ig, "last_level_cache_bytes", lambda: 1024)
-    assert lasso_logit_stream(f"y ~ {rhs}", df, **kw).diagnostics["solver"] == "streaming"
-    monkeypatch.setattr(ig, "last_level_cache_bytes", lambda: 2 ** 30)
-    monkeypatch.setattr(ig, "MAX_STATE_BYTES", 1024)
+    # more rows than the cutoff: streamed
+    monkeypatch.setattr(ig, "MAX_ROWS", 100)
     assert lasso_logit_stream(f"y ~ {rhs}", df, **kw).diagnostics["solver"] == "streaming"
     # unless the design is wide
     monkeypatch.setattr(ig, "WIDE_COLUMNS", 10)

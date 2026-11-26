@@ -131,15 +131,16 @@ per Newton step and forms each model's information matrix;
 over them ([How it works](how_it_works.md#sources)). The in-memory solver is
 much faster on wide designs, where the information matrix of hundreds of
 indicator columns is costly to form and to solve: with about 1,000 columns it
-was 10 to 70 times faster at every size from 10,000 to a million rows. On
-narrow designs it is faster only on smaller samples: with 150 to 270
-columns and 5-fold cross-validation, the two cross over at about 150,000
-rows (a logit) to 300,000 (a Poisson model) on an 8-core laptop with a 12 MB
-cache. `solver="auto"`, the default, uses the in-memory solver when the rows
-fit in memory and either the design has at least 512 covariates or the
-models' per-row state (16 bytes per row and model, over the models fit at
-once) fits in both the CPU's last-level cache and 12 MB, about 130,000 rows
-with 5-fold cross-validation; otherwise it streams. Near the crossover,
+was 17 to 130 times faster from 10,000 rows to 100,000. On narrow designs it
+is faster up to a few hundred thousand rows: with 150 to 270 columns and
+5-fold cross-validation, the two cross over at about 400,000 to 500,000 rows
+on an 8-core laptop and at about 150,000 to 200,000 on a 16-vCPU server,
+whose threads speed the streamed solver's passes (the in-memory solver runs
+one thread per model); at a million rows the streamed solver is about twice
+as fast on the laptop and 1.6 times on the server. `solver="auto"`, the
+default, uses the in-memory solver when the rows fit in memory and either
+the design has at least 512 covariates or there are at most 200,000 rows;
+otherwise it streams. Near the crossover,
 choosing the solver yourself can be faster than `"auto"`. At the default
 `tol=1e-7`, the in-memory solver's deviance is typically within about 5e-5
 of the exact path's, the streamed solver's within about 5e-6.
