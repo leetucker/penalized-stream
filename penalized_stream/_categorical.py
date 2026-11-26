@@ -391,6 +391,23 @@ class CategoricalPath:
     timings: dict = field(default_factory=dict)
 
 
+def _psd(C):
+    """C, or with its negative eigenvalues set to zero if it has any. The
+    information with a fixed effect profiled out is positive semidefinite,
+    but profiling out many groups of a few rows each subtracts nearly equal
+    terms, and for a column the groups all but determine, rounding can leave
+    a direction of slightly negative curvature, along which the step's
+    quadratic has no minimum."""
+    d = np.diag(C)
+    scale = float(np.max(d, initial=0.0))
+    try:
+        np.linalg.cholesky(C + (1e-12 * scale + 1e-300) * np.eye(len(C)))
+        return C
+    except np.linalg.LinAlgError:
+        w, V = np.linalg.eigh(C)
+        return (V * np.maximum(w, 0.0)) @ V.T
+
+
 class _Path:
     """The state of the models along the path (see the module docstring)."""
 
@@ -516,6 +533,8 @@ class _Path:
         s = self.s[m, E]
         W = self.W[m]
         Cs = Cu / np.outer(s, s) / W
+        if self.fe:
+            Cs = _psd(Cs)
         gs = gu / s / W
         bs = self.u[m, E] * s
         if self.grouped:

@@ -402,3 +402,20 @@ def test_auto_solver(workdir, monkeypatch):
     assert lasso_ologit_stream(f"yo ~ {rhs}", df, **kw).diagnostics["solver"] == "streaming"
     with pytest.raises(ValueError, match="multinomial"):
         lasso_ologit_stream(f"yo ~ {rhs}", df, solver="in_memory", **kw)
+
+
+def test_profiled_information_made_psd():
+    """With a fixed effect, rounding can leave the profiled information a
+    slightly negative eigenvalue; the step's matrix is then clipped to
+    positive semidefinite, and a matrix that is already is unchanged."""
+    from penalized_stream._categorical import _psd
+    rng = np.random.default_rng(0)
+    A = rng.standard_normal((6, 6))
+    C = A @ A.T
+    assert _psd(C) is C
+    w, V = np.linalg.eigh(C)
+    w[0] = -1e-4 * w[-1]
+    bad = (V * w) @ V.T
+    fixed = _psd(bad)
+    assert np.linalg.eigvalsh(fixed).min() > -1e-10 * w[-1]
+    np.testing.assert_allclose(fixed, (V * np.maximum(w, 0)) @ V.T, atol=1e-12)

@@ -161,7 +161,10 @@ def enet_solve(C, c, b0, lam, l1_ratio, pf, usable, tol, max_sweeps):
     sweeps (Bertrand and Massias 2021): on correlated columns coordinate
     descent converges linearly and slowly, along a few directions that the
     last ANDERSON + 1 iterates reveal; the extrapolated point is kept when it
-    lowers the objective. Returns (b, sweeps)."""
+    lowers the objective. A coordinate whose curvature (plus its ridge) is not
+    positive is held: with a fixed effect profiled out, a column the groups
+    all but determine has no information left, and rounding can make its
+    curvature slightly negative. Returns (b, sweeps)."""
     k = C.shape[0]
     a = lam * l1_ratio
     r = lam * (1.0 - l1_ratio)
@@ -171,11 +174,14 @@ def enet_solve(C, c, b0, lam, l1_ratio, pf, usable, tol, max_sweeps):
         if b[j] != 0.0:
             for i in range(k):
                 g[i] -= b[j] * C[j, i]
+    ok = np.empty(k, dtype=np.bool_)
+    for j in range(k):
+        ok[j] = usable[j] and C[j, j] + r * pf[j] > 0.0
     is_active = np.zeros(k, dtype=np.bool_)
     active = np.empty(k, dtype=np.int64)
     n_active = 0
     for j in range(k):
-        if usable[j] and (pf[j] == 0.0 or b[j] != 0.0):
+        if ok[j] and (pf[j] == 0.0 or b[j] != 0.0):
             is_active[j] = True
             active[n_active] = j
             n_active += 1
@@ -186,7 +192,7 @@ def enet_solve(C, c, b0, lam, l1_ratio, pf, usable, tol, max_sweeps):
     while sweeps < max_sweeps:
         dmax = 0.0
         for j in range(k):
-            if not usable[j]:
+            if not ok[j]:
                 continue
             d = _update(j, b, g, C, a * pf[j], r * pf[j])
             if d != 0.0:
@@ -226,7 +232,7 @@ def enet_solve(C, c, b0, lam, l1_ratio, pf, usable, tol, max_sweeps):
                 tr = 0.0
                 for x in range(ANDERSON):
                     tr += M[x, x]
-                if tr > 0.0:
+                if tr > 0.0 and np.all(np.isfinite(M)):
                     for x in range(ANDERSON):
                         M[x, x] += 1e-10 * tr
                     z = np.linalg.solve(M, np.ones(ANDERSON))
