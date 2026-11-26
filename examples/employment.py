@@ -21,14 +21,13 @@ fml = f"employed ~ {rhs(factors)}"
 train = pl.scan_parquet(acs).filter(pl.int_range(pl.len()) % 5 != 0)
 test = pl.scan_parquet(acs).filter(pl.int_range(pl.len()) % 5 == 0)
 
-# ---- 5-fold cross-validation on the held-out deviance, 30 penalties (the
-# logit reads the data a few times per penalty, so fewer than the default
-# 100 keeps the example fast)
+# ---- 5-fold cross-validation on the held-out deviance, 30 penalties (fewer
+# than the default 100, to keep the example fast)
 fit = lasso_logit_stream(fml, train, n_lambdas=30, verbose=False)
 print(f"{fit.n_obs:,} people, {len(fit.coefnames)} indicators; "
       f"{len(fit.selected())} selected at lambda_min, "
       f"{len(fit.selected('lambda_1se'))} at lambda_1se")
-print(f"passes over the data: {fit.diagnostics['passes']}")
+print(f"solver: {fit.diagnostics['solver']}")
 
 # which characteristics matter most: the disability items and coverage types
 coef = fit.coef()

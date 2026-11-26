@@ -27,15 +27,17 @@ print(f"passes over the data: {fit.diagnostics['passes']}")
 
 ```text
 162,870 people, 153 indicators; 151 selected at lambda_min, 126 at lambda_1se
-passes over the data: 125
+solver: in_memory
 ```
 
 The penalty minimizes the held-out deviance over 5 folds. A logit's loss is
 not quadratic, so unlike the lasso it cannot be solved from one set of
-cross-products: each Newton step reads the data again, about four times per
-penalty here, with every fold's model moving along the path in the same
-reads. 30 penalties instead of the default 100 keep the example fast; on
-large data, plan for that cost ([How it works](../how_it_works.md#the-penalized-logit-probit-and-poisson-model)).
+cross-products. On a sample this size the fit holds the rows in memory and
+runs coordinate descent over them (`solver="auto"` chose `"in_memory"`). On
+large data each Newton step reads the data again, a few times per penalty,
+with every fold's model moving along the path in the same reads: plan for
+that cost ([How it works](../how_it_works.md#the-penalized-logit-probit-and-poisson-model)).
+30 penalties instead of the default 100 keep the example fast.
 
 The coefficients are log odds relative to each factor's reference level:
 
@@ -43,11 +45,11 @@ The coefficients are log odds relative to each factor's reference level:
 ┌────────────────────────────┬───────────┐
 │ term                       ┆ log odds  │
 ╞════════════════════════════╪═══════════╡
-│ C(enrolled)[T.2]           ┆ -0.348734 │
-│ C(enrolled)[T.3]           ┆ -0.474112 │
-│ C(cognitive)[T.2]          ┆ 0.706209  │
-│ C(ambulatory)[T.2]         ┆ 0.609837  │
-│ C(insurance_medicaid)[T.1] ┆ -0.461911 │
+│ C(enrolled)[T.2]           ┆ -0.34882  │
+│ C(enrolled)[T.3]           ┆ -0.474194 │
+│ C(cognitive)[T.2]          ┆ 0.706196  │
+│ C(ambulatory)[T.2]         ┆ 0.609747  │
+│ C(insurance_medicaid)[T.1] ┆ -0.461971 │
 └────────────────────────────┴───────────┘
 ```
 
@@ -81,16 +83,16 @@ predictions are close to the shares employed:
 ┌────────┬───────────┬──────────┐
 │ decile ┆ predicted ┆ observed │
 ╞════════╪═══════════╪══════════╡
-│ 1.0    ┆ 0.162644  ┆ 0.189143 │
-│ 2.0    ┆ 0.495598  ┆ 0.508595 │
-│ 3.0    ┆ 0.644622  ┆ 0.636051 │
-│ 4.0    ┆ 0.74249   ┆ 0.729126 │
+│ 1.0    ┆ 0.162654  ┆ 0.189143 │
+│ 2.0    ┆ 0.495605  ┆ 0.508841 │
+│ 3.0    ┆ 0.644629  ┆ 0.635806 │
+│ 4.0    ┆ 0.742492  ┆ 0.729126 │
 │ 5.0    ┆ 0.807608  ┆ 0.788065 │
 │ 6.0    ┆ 0.852031  ┆ 0.839106 │
 │ 7.0    ┆ 0.88625   ┆ 0.891945 │
 │ 8.0    ┆ 0.913568  ┆ 0.932466 │
 │ 9.0    ┆ 0.937265  ┆ 0.947692 │
-│ 10.0   ┆ 0.963436  ┆ 0.97446  │
+│ 10.0   ┆ 0.963408  ┆ 0.97446  │
 └────────┴───────────┴──────────┘
 ```
 
