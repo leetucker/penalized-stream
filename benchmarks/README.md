@@ -4,7 +4,7 @@
 pip install -e ".[benchmark]"          # scikit-learn, matplotlib
 
 python benchmarks/prepare_acs.py        # downloads the ACS 2019-2023 PUMS (2.2 GB), builds the sample
-python benchmarks/acs_benchmark.py      # wage, gap, employment: 10,000 rows to the whole ACS
+python benchmarks/acs_benchmark.py      # every model: 10,000 rows to the whole ACS
 python benchmarks/acs_benchmark.py --model wage 10000 100000
 python benchmarks/plot_benchmarks.py    # docs/figures/acs_*.svg from results/acs.csv
 ```
@@ -14,6 +14,8 @@ python benchmarks/plot_benchmarks.py    # docs/figures/acs_*.svg from results/ac
 | `wage` | a lasso of the log hourly wage on about 2,000 indicators (every predictor, the job's included), the penalty by 5-fold cross-validation over 100 penalties; and the same with the 2,462 PUMAs absorbed | scikit-learn's `LassoCV` (sparse design); R: glmnet's `cv.glmnet` (sparse), biglasso's `cv.biglasso` (file-backed) |
 | `gap` | post-double-selection for the gender wage gap, the same predictors as candidate controls, the plug-in penalty; and with the PUMAs absorbed | R: hdm's `rlassoEffect` |
 | `employment` | a lasso logit of employment on 153 indicators (the predictors that do not describe a job, without the four widest), 5-fold cross-validation over 100 penalties | scikit-learn's `LogisticRegressionCV` (L1, saga, sparse); R: glmnet's `cv.glmnet` (binomial, sparse) |
+| `class` | a lasso multinomial logit of the class of worker in four groups (private for-profit, private nonprofit, government, self-employed) of the 5,871,734 workers with a wage, on 16 predictors of a person, 5-fold cross-validation over 100 penalties; with the grouped penalty; and with the PUMAs absorbed | scikit-learn's `LogisticRegressionCV` (L1, saga, multinomial, sparse); R: glmnet's `cv.glmnet` (multinomial, ungrouped and grouped, sparse) |
+| `schooling` | a lasso ordered logit of educational attainment in five levels on 18 predictors of a person that do not describe schooling, 5-fold cross-validation over 100 penalties; and with the PUMAs absorbed | R: ordinalNet's `ordinalNetTune` (the parallel cumulative logit, dense design) |
 
 The data are the people aged 25 to 64 in the American Community Survey's
 2019-2023 Public Use Microdata Sample (7,994,026 people, 5,885,502 of them
@@ -33,7 +35,7 @@ come, so a run can be interrupted and resumed for some sizes
 (`acs_benchmark.py 3000000 --model wage --only "glmnet (R, sparse)"`);
 `results/machine.json` records the machine and library versions. A
 configuration that fails, runs out of memory or exceeds `--timeout` (an hour;
-three for the employment model) is not run at larger sizes, including in a
+six for the employment, class and schooling models) is not run at larger sizes, including in a
 later process: the CSV says it failed. `PENALIZED_BENCH_RESULTS` (and, for
 the figures, `PENALIZED_BENCH_FIGURES`) send a trial run elsewhere, leaving
 the published numbers alone.

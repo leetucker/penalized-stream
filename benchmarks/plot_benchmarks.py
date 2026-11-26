@@ -26,7 +26,9 @@ RESULTS = Path(os.environ.get("PENALIZED_BENCH_RESULTS", HERE / "results"))
 FIGURES = Path(os.environ.get("PENALIZED_BENCH_FIGURES", HERE.parent / "docs" / "figures"))
 TITLES = {"wage": "Lasso, 5-fold cross-validation: log wage on ~2,000 indicators",
           "gap": "Post-double-selection: the gender wage gap",
-          "employment": "Lasso logit, 5-fold cross-validation: employment on 153 indicators"}
+          "employment": "Lasso logit, 5-fold cross-validation: employment on 153 indicators",
+          "class": "Lasso multinomial logit, 5-fold cross-validation: class of worker",
+          "schooling": "Lasso ordered logit, 5-fold cross-validation: educational attainment"}
 THEMES = {"light": {"fg": "#1f2328", "grid": "#d0d7de", "bg": "white"},
           "dark": {"fg": "#e6edf3", "grid": "#30363d", "bg": "#0d1117"}}
 PALETTE = ["#2f6fdf", "#d9622b", "#2a9d6f", "#9b59b6", "#c0392b", "#7f8c8d"]

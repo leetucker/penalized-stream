@@ -169,7 +169,7 @@ def measure(script, config, n, path, workdir, timeout=None, command=None, env=No
 
 R_VARIABLE = "PENALIZED_BENCH_RSCRIPT"
 R_SCRIPT = "penalized.R"
-R_PACKAGES = ("glmnet", "biglasso", "hdm", "arrow")
+R_PACKAGES = ("glmnet", "biglasso", "hdm", "ordinalNet", "arrow")
 
 
 def external_executable(kind="R"):

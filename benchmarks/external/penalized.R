@@ -73,7 +73,24 @@ check_coefs <- function(b) {
 extra <- list()
 iterations <- NA
 disk_mb <- 0
-if (spec$fit == "glmnet") {
+if (spec$fit == "glmnet" && spec$family == "multinomial") {
+  # the multinomial lasso, ungrouped or (spec$grouped) grouped
+  suppressPackageStartupMessages(library(glmnet))
+  X <- sparse_design()
+  yf <- factor(y)
+  t_read <- now() - t0
+  t0 <- now()
+  fit <- cv.glmnet(X, yf, family = "multinomial", nfolds = spec$nfolds, nlambda = 100,
+                   lambda.min.ratio = 1e-4, standardize = TRUE,
+                   type.multinomial = if (isTRUE(spec$grouped)) "grouped" else "ungrouped")
+  t_fit <- now() - t0
+  b <- coef(fit, s = "lambda.min")
+  extra$lambda_min <- fit$lambda.min
+  extra$selected <- sum(sapply(b, function(m) sum(as.matrix(m)[-1, 1] != 0)))
+  extra$cv_error <- min(fit$cvm)
+  coefs <- list()
+  k <- ncol(X)
+} else if (spec$fit == "glmnet") {
   suppressPackageStartupMessages(library(glmnet))
   X <- sparse_design()
   t_read <- now() - t0
@@ -86,6 +103,28 @@ if (spec$fit == "glmnet") {
   extra$selected <- sum(b[-1] != 0)
   extra$cv_error <- min(fit$cvm)
   coefs <- check_coefs(b)
+  k <- ncol(X)
+} else if (spec$fit == "ordinalnet") {
+  # the parallel cumulative logit, 5-fold cross-validation over 100 penalties:
+  suppressPackageStartupMessages(library(ordinalNet))
+  X <- dense_design()
+  yf <- factor(y, ordered = TRUE)
+  t_read <- now() - t0
+  t0 <- now()
+  # ordinalNetTune: the fit on all the rows and on each fold's training rows, the
+  # same penalties (cv.glmnet's work; ordinalNetCV nests a second cross-validation)
+  fit <- ordinalNetTune(X, yf, nFolds = spec$nfolds, nLambda = 100, lambdaMinRatio = 1e-4,
+                        family = "cumulative", link = "logit", parallelTerms = TRUE,
+                        nonparallelTerms = FALSE, standardize = TRUE, printProgress = FALSE,
+                        warn = FALSE)
+  t_fit <- now() - t0
+  held <- rowSums(fit$loglik)                 # each penalty's held-out log-likelihood
+  best <- which.max(held)
+  b <- coef(fit$fit, whichLambda = best)
+  extra$lambda_min <- fit$lambdaVals[best]
+  extra$selected <- sum(b[-(seq_len(length(levels(yf)) - 1))] != 0)
+  extra$cv_error <- -2 * held[best] / n
+  coefs <- list()
   k <- ncol(X)
 } else if (spec$fit == "biglasso") {
   suppressPackageStartupMessages({library(bigmemory); library(biglasso)})

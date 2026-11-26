@@ -23,16 +23,29 @@ level the reference), as they are codes. The models:
                 describe a job, without the four widest (birthplace, language,
                 ancestry, field of degree): 153 columns, 7,994,026 people,
                 5-fold cross-validation over 100 penalties
+    class       a lasso multinomial logit of the class of worker (private
+                for-profit, private nonprofit, government, self-employed) of
+                the 5,871,734 workers with a wage (not the unpaid family
+                workers), on 16 predictors of a person, 5-fold cross-validation
+                over 100 penalties; and with the grouped penalty
+    schooling   a lasso ordered logit of educational attainment (less than
+                high school, high school, some college, bachelor's, graduate
+                degree) of the 7,994,026 people, on 18 predictors of a person
+                that do not describe schooling, 5-fold cross-validation over
+                100 penalties
 
 plus, for penalized-stream only, the wage and gap models with the 2,462 PUMAs
 absorbed as a fixed effect (a richer model). The comparisons:
 
-    scikit-learn  LassoCV and LogisticRegressionCV (L1, saga) on a sparse
-                  design (CSC), the columns scaled to unit variance as
-                  penalized-stream and glmnet standardize them, all CPUs for
-                  the folds (n_jobs=-1)
+    scikit-learn  LassoCV and LogisticRegressionCV (L1, saga; multinomial for
+                  the class model) on a sparse design (CSC), the columns
+                  scaled to unit variance as penalized-stream and glmnet
+                  standardize them, all CPUs for the folds (n_jobs=-1)
     glmnet (R)    cv.glmnet on a sparse design (Matrix), its defaults
-                  otherwise (one thread)
+                  otherwise (one thread); for the class model ungrouped and
+                  grouped
+    ordinalNet (R) ordinalNetTune, the parallel cumulative logit, on a dense
+                  design
     biglasso (R)  cv.biglasso on a file-backed design (bigmemory), every CPU
     hdm (R)       rlassoEffect, post-double-selection, on a dense design
 
@@ -73,13 +86,27 @@ sys.path.insert(0, str(SCRIPT.parents[1] / "examples"))
 from acs_data import PREDICTORS, WAGE_PREDICTORS  # noqa: E402
 
 WIDE = ("birthplace", "language", "ancestry", "degree_field")
+DISABILITY = ["hearing", "vision", "cognitive", "ambulatory", "self_care", "independent_living"]
 FACTORS = {"wage": WAGE_PREDICTORS,
            "gap": [p for p in WAGE_PREDICTORS if p != "female"],
-           "employment": [p for p in PREDICTORS if p not in WIDE]}
-OUTCOME = {"wage": "log_wage", "gap": "log_wage", "employment": "employed"}
-# which rows: the workers with a wage, or everyone
-POPULATION = {"wage": "workers", "gap": "workers", "employment": "people"}
-TOTAL = {"workers": 5_885_502, "people": 7_994_026}
+           "employment": [p for p in PREDICTORS if p not in WIDE],
+           "class": ["age", "female", "race", "marital", "nativity", "citizen", "english",
+                     "education", *DISABILITY, "military", "moved"],
+           "schooling": ["age", "female", "race", "hispanic", "marital", "nativity", "citizen",
+                         "entry_decade", "english", *DISABILITY, "military", "moved",
+                         "gave_birth"]}
+OUTCOME = {"wage": "log_wage", "gap": "log_wage", "employment": "employed",
+           "class": "worker_group", "schooling": "attainment"}
+# which rows: the workers with a wage, or everyone (and the two with an outcome
+# made from a column: the class of worker's groups, educational attainment)
+POPULATION = {"wage": "workers", "gap": "workers", "employment": "people",
+              "class": "class_workers", "schooling": "schooling_people"}
+TOTAL = {"workers": 5_885_502, "people": 7_994_026, "class_workers": 5_871_734,
+         "schooling_people": 7_994_026}
+# the class of worker (COW) in four groups (unpaid family workers, 8, left out),
+# and educational attainment (SCHL) in five ordered levels
+WORKER_GROUPS = {1: 0, 2: 1, 3: 2, 4: 2, 5: 2, 6: 3, 7: 3}
+CLASS_LEVELS = [0, 1, 2, 3]          # for-profit, nonprofit, government, self-employed
 
 
 def rhs(names):
@@ -104,17 +131,34 @@ CONFIGS = {
         "scikit-learn (LogisticRegressionCV, saga, sparse)": "sk",
         "glmnet (R, sparse)": "r-glmnet",
     },
+    "class": {
+        "penalized-stream": "ps",
+        "penalized-stream (PUMA fixed effects)": "ps-fe",
+        "penalized-stream (grouped)": "ps-grouped",
+        "scikit-learn (LogisticRegressionCV, saga, sparse)": "sk",
+        "glmnet (R, sparse)": "r-glmnet",
+        "glmnet (R, sparse, grouped)": "r-glmnet-grouped",
+    },
+    "schooling": {
+        "penalized-stream": "ps",
+        "penalized-stream (PUMA fixed effects)": "ps-fe",
+        "ordinalNet (R)": "r-ordinalnet",
+    },
 }
-R_FITS = {"r-glmnet": "glmnet", "r-biglasso": "biglasso", "r-hdm": "rlassoEffect"}
-OTHER_MODEL = {"ps-fe"}
-REFERENCE = {"*": "penalized-stream", "penalized-stream (PUMA fixed effects)": None}
+R_FITS = {"r-glmnet": "glmnet", "r-glmnet-grouped": "glmnet", "r-biglasso": "biglasso",
+          "r-hdm": "rlassoEffect", "r-ordinalnet": "ordinalnet"}
+OTHER_MODEL = {"ps-fe", "ps-grouped", "r-glmnet-grouped"}
+REFERENCE = {"*": "penalized-stream", "penalized-stream (PUMA fixed effects)": None,
+             "penalized-stream (grouped)": None, "glmnet (R, sparse, grouped)": None}
 # the last two: every worker (the wage models), everyone (employment); a size
 # above a model's population is that population, and is run once
 DEFAULT_SIZES = [10_000, 30_000, 100_000, 300_000, 1_000_000, 3_000_000, 5_885_502,
                  7_994_026]
-# seconds per configuration: an hour, three for the penalized logit's model
-# (its 100-penalty path reads the data about 330 times)
-TIMEOUT_S = {"wage": 3600, "gap": 3600, "employment": 3 * 3600}
+# seconds per configuration: an hour, six for the penalized logit's model (its
+# 100-penalty path reads the data about 330 times; scikit-learn's saga takes
+# about four hours on everyone)
+TIMEOUT_S = {"wage": 3600, "gap": 3600, "employment": 6 * 3600, "class": 6 * 3600,
+             "schooling": 6 * 3600}
 CHECK = {"gap": ["female"]}
 
 
@@ -134,8 +178,17 @@ def sample_path(model, n):
     path = DATA_DIR / f"acs_{population}_{n}.parquet"
     if not path.exists():
         lf = pl.scan_parquet(SOURCE)
-        if population == "workers":
+        if population in ("workers", "class_workers"):
             lf = lf.filter(pl.col("log_wage").is_not_null())
+        if population == "class_workers":
+            lf = lf.filter(pl.col("worker_class").is_in(list(WORKER_GROUPS))).with_columns(
+                pl.col("worker_class").replace_strict(WORKER_GROUPS, return_dtype=pl.Int8)
+                .alias("worker_group"))
+        if population == "schooling_people":
+            s = pl.col("education")
+            lf = lf.with_columns(pl.when(s <= 15).then(0).when(s <= 17).then(1)
+                                 .when(s <= 20).then(2).when(s == 21).then(3).otherwise(4)
+                                 .cast(pl.Int8).alias("attainment"))
         lf.head(n).sink_parquet(path, row_group_size=250_000)
     return path
 
@@ -198,9 +251,19 @@ def run_penalized(model, lib, path, workdir):
         coefs = {"female": float(fit.coef()["female"])}
         extra = {"selected": len(fit.double_selection.union),
                  "female_se": float(fit.se[fit.coefnames.index("female")])}
-    else:
+    elif model == "employment":
         fit = ps.lasso_logit_stream(f"employed ~ {rhs(FACTORS[model])}", str(path),
                                     penalty="cv", **opts)
+        coefs = {}
+        extra = {"selected": len(fit.selected()), "lambda_min": float(fit.lambda_min),
+                 "cv_error": float(np.min(fit.cv_mean))}
+    else:
+        fml = f"{OUTCOME[model]} ~ {rhs(FACTORS[model])}{fe}"
+        if model == "class":
+            fit = ps.lasso_mlogit_stream(fml, str(path), levels=CLASS_LEVELS,
+                                         grouped=lib == "ps-grouped", **opts)
+        else:
+            fit = ps.lasso_ologit_stream(fml, str(path), **opts)
         coefs = {}
         extra = {"selected": len(fit.selected()), "lambda_min": float(fit.lambda_min),
                  "cv_error": float(np.min(fit.cv_mean))}
@@ -231,10 +294,15 @@ def run_sklearn(model, path):
         its = int(np.max(m.n_iter_)) if np.ndim(m.n_iter_) else int(m.n_iter_)
     else:
         from sklearn.linear_model import LogisticRegressionCV
-        # glmnet's grid: 100 penalties down to 1e-4 of the largest, as C = 1 / (n lambda)
+        # glmnet's grid: 100 penalties down to 1e-4 of the largest, as C = 1 / (n lambda);
+        # the multinomial's largest over the levels, at the levels' shares
         n = X.shape[0]
-        g = np.abs(X.T @ (y - y.mean())) / n
-        lam = float(np.max(g)) * np.geomspace(1.0, 1e-4, 100)
+        if model == "class":
+            Y = (y[:, None] == np.array(CLASS_LEVELS)[None, :]).astype(float)
+            g = np.abs(X.T @ (Y - Y.mean(axis=0)))
+        else:
+            g = np.abs(X.T @ (y - y.mean()))
+        lam = float(np.max(g)) / n * np.geomspace(1.0, 1e-4, 100)
         m = LogisticRegressionCV(Cs=1.0 / (n * lam), l1_ratios=[1.0], solver="saga", cv=5,
                                  scoring="neg_log_loss", n_jobs=-1, max_iter=1000,
                                  use_legacy_attributes=False)
@@ -266,10 +334,11 @@ def r_command(model, path):
         if lib not in R_FITS:
             return None
         workdir = RESULTS_DIR / "work" / kind.replace(":", "_")
+        family = {"employment": "binomial", "class": "multinomial",
+                  "schooling": "cumulative"}.get(model, "gaussian")
         spec = dict(fit=R_FITS[lib], path=path, outcome=OUTCOME[model],
-                    factors=FACTORS[model], nfolds=5, workdir=workdir,
-                    family="binomial" if model == "employment" else "gaussian",
-                    check=CHECK.get(model, []))
+                    factors=FACTORS[model], nfolds=5, workdir=workdir, family=family,
+                    grouped=lib.endswith("-grouped"), check=CHECK.get(model, []))
         if model == "gap":
             spec["treatment"] = "female"
         cmd = external_command("R", **spec)

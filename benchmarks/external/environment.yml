@@ -12,7 +12,8 @@ dependencies:
   - r-arrow=25.0.1
   - r-jsonlite=2.0.0
   - r-matrix=1.7_6          # the sparse design glmnet is given
-  - r-glmnet=5.0            # cv.glmnet, gaussian and binomial
+  - r-glmnet=5.0            # cv.glmnet, gaussian, binomial and multinomial
   - r-bigmemory=4.6.6       # the file-backed design biglasso reads
   - r-biglasso=1.6.1        # cv.biglasso
   - r-hdm=0.3.2             # rlasso, rlassoEffect
+  - r-ordinalnet=2.14       # ordinalNetCV, the ordered logit

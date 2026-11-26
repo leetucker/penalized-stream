@@ -5,7 +5,7 @@ These benchmarks are being measured on EC2. The tables and figures below are
 placeholders until the results are in.
 ```
 
-The benchmarks fit three models to the American Community Survey's
+The benchmarks fit five models to the American Community Survey's
 2019-2023 Public Use Microdata Sample, the people aged 25 to 64 (7,994,026,
 of whom 5,885,502 have a wage), in a random order, so that the first n rows
 are a random sample of n. Every predictor is a set of indicators.
@@ -15,6 +15,8 @@ are a random sample of n. Every predictor is a set of indicators.
 | Wage | a lasso of the log hourly wage on about 2,000 indicators (every predictor, the job's included), the penalty by 5-fold cross-validation over 100 penalties; and the same with the 2,462 PUMAs absorbed | scikit-learn's `LassoCV` on a sparse design; R's glmnet (`cv.glmnet`, sparse) and biglasso (`cv.biglasso`, file-backed) |
 | Gender gap | post-double-selection for the effect of `female` on the log hourly wage, the same predictors as candidate controls, the plug-in penalty; and with the PUMAs absorbed | R's hdm (`rlassoEffect`) |
 | Employment | a lasso logit of employment on 153 indicators, 5-fold cross-validation over 100 penalties | scikit-learn's `LogisticRegressionCV` (L1, saga, sparse); R's glmnet (`cv.glmnet`, binomial, sparse) |
+| Class of worker | a lasso multinomial logit of the class of worker (private for-profit, private nonprofit, government, self-employed) of the 5,871,734 workers with a wage, on 16 predictors of a person, 5-fold cross-validation over 100 penalties; with the grouped penalty; and with the PUMAs absorbed | scikit-learn's `LogisticRegressionCV` (L1, saga, multinomial, sparse); R's glmnet (`cv.glmnet`, multinomial, ungrouped and grouped, sparse) |
+| Educational attainment | a lasso ordered logit of educational attainment (less than high school, high school, some college, bachelor's, graduate degree) on 18 predictors of a person, 5-fold cross-validation over 100 penalties; and with the PUMAs absorbed | R's ordinalNet (`ordinalNetTune`, the parallel cumulative logit) |
 
 Each configuration runs in its own process, from a Parquet file of the n
 rows. The time includes reading the data and building the design (a library
@@ -42,6 +44,16 @@ time, peak memory, the estimate and its difference from hdm's, by size.*
 ## Lasso logit: employment
 
 *Placeholder: the figure (`docs/figures/acs_employment.light.svg`) and the
+table of time and peak memory by size and library.*
+
+## Lasso multinomial logit: class of worker
+
+*Placeholder: the figure (`docs/figures/acs_class.light.svg`) and the table
+of time and peak memory by size and library.*
+
+## Lasso ordered logit: educational attainment
+
+*Placeholder: the figure (`docs/figures/acs_schooling.light.svg`) and the
 table of time and peak memory by size and library.*
 
 ## What the results show
