@@ -61,7 +61,7 @@ from hdfe_stream.core.utils import as_lazy
 from ._design import parse_model
 from ._folds import FOLD, with_folds
 from ._logit import LOGIT_OPTIONS, _criteria
-from ._solver import enet_path
+from ._solver import enet_solve
 
 MODELS = ("multinomial", "ordered")
 # the largest change in a group effect a step starts from (see `_Path.solve`)
@@ -244,8 +244,8 @@ class _Layout:
         return np.flatnonzero(ok)
 
     def block(self, params, coords):
-        """T restricted to the parameters `params` and the coordinates `coords`, dense."""
-        return self.T[params][:, coords].toarray()
+        """T restricted to the parameters `params` and the coordinates `coords` (sparse)."""
+        return self.T[params][:, coords].tocsr()
 
     def from_theta(self, theta):
         """u for a theta whose penalized (symmetric) covariates are zero:
@@ -263,7 +263,7 @@ class _Layout:
 # block coordinate descent for the grouped penalty
 # --------------------------------------------------------------------------
 
-@nb.njit(cache=True)
+@nb.njit(cache=True, nogil=True)
 def _block_norm(rt, d, ridge, a, upper):
     """t > 0 with ||b(t)|| = t, b_i(t) = rt_i / (d_i + ridge + a / t): the
     norm of the block's minimizer (bisection; ||b(t)|| - t is decreasing)."""
@@ -283,7 +283,7 @@ def _block_norm(rt, d, ridge, a, upper):
     return 0.5 * (lo + hi)
 
 
-@nb.njit(cache=True)
+@nb.njit(cache=True, nogil=True)
 def _group_cd(C, c, b0, starts, pf, lam, l1, Q, D, tol, max_sweeps):
     """min_b 1/2 b'Cb - c'b + lam sum_g pf_g (l1 ||b_g|| + (1 - l1)/2 ||b_g||^2)
     by exact block updates, the blocks contiguous (`starts`); a block with
@@ -510,9 +510,9 @@ class _Path:
         gsrc = self.cur[m][:2]
         params = np.asarray(mom.parameters)
         E = self.lay.coords(cols)
-        Tb = self.lay.block(params, E)                           # (|params|, |E|)
+        Tb = self.lay.block(params, E)                           # (|params|, |E|), sparse
         C, g = mom.profiled(i, gradient=gsrc)
-        Cu, gu = Tb.T @ C @ Tb, Tb.T @ g
+        Cu, gu = np.asarray(Tb.T @ (Tb.T @ C).T), Tb.T @ g
         s = self.s[m, E]
         W = self.W[m]
         Cs = Cu / np.outer(s, s) / W
@@ -527,9 +527,9 @@ class _Path:
                 self.inner_tol)
         else:
             usable = np.ones(len(E), np.bool_)
-            new = enet_path(np.ascontiguousarray(Cs), Cs @ bs + gs, bs, np.array([lam]),
-                            self.l1, np.ascontiguousarray(self.pf[E]), usable, self.inner_tol,
-                            1_000_000)[0][0]
+            new = enet_solve(np.ascontiguousarray(Cs), Cs @ bs + gs, bs, float(lam), self.l1,
+                             np.ascontiguousarray(self.pf[E]), usable, self.inner_tol,
+                             1_000_000)[0]
         du = np.zeros(self.lay.U)
         du[E] = (new - bs) / s
         da = None
@@ -562,6 +562,16 @@ class _Path:
         return (self.info[m] is None or not want <= self.info[m][2] or self.need[m]
                 or self.n_stale[m] >= MAX_STALE)
 
+    def _steps(self, ms, lam, cols):
+        """The steps of models `ms`: independent, one thread each (the solver
+        releases the GIL, as do the matrix products)."""
+        n_workers = min(len(ms), max(1, nb.get_num_threads()))
+        if n_workers <= 1:
+            return [self.step(m, lam, cols) for m in ms]
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(n_workers) as ex:
+            return list(ex.map(lambda m: self.step(m, lam, cols), ms))
+
     def solve(self, lam, cols, ms):
         """Models `ms` to convergence at `lam` on the design columns `cols`.
 
@@ -580,8 +590,7 @@ class _Path:
         while todo:
             self.refresh([m for m in todo if self._stale(m, want)], cols)
             plan = {}
-            for m in todo:
-                du, da, crit = self.step(m, lam, cols)
+            for m, (du, da, crit) in zip(todo, self._steps(todo, lam, cols), strict=True):
                 # a trust region for the group effects: a group of a few rows far
                 # in the tail of the distribution has almost no information,
                 # and its Newton step can be enormous; start where no effect
@@ -977,7 +986,7 @@ def _df(st, lay, lam, l1_ratio, grouped=False):
     Tb = lay.block(params, E)
     C, _ = mom.profiled(i)
     s = st.s[0, E]
-    Ca = Tb.T @ C @ Tb / np.outer(s, s) / st.W[0]
+    Ca = np.asarray(Tb.T @ (Tb.T @ C).T) / np.outer(s, s) / st.W[0]
     R = lam * (1 - l1_ratio) * np.diag(st.pf[E])
     return float(np.trace(np.linalg.lstsq(Ca + R, Ca, rcond=None)[0]))
 

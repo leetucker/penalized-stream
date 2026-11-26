@@ -138,6 +138,123 @@ def enet_path(C, c, b0, lambdas, l1_ratio, pf, usable, tol, max_sweeps):
     return B, sweeps
 
 
+ANDERSON = 5
+
+
+@nb.njit(cache=True, nogil=True)
+def _quad_objective(b, c, g, pf, usable, a, r):
+    """1/2 b'Cb - c'b + the penalty, from g = c - C b."""
+    f = 0.0
+    for j in range(b.shape[0]):
+        f -= 0.5 * b[j] * (c[j] + g[j])
+        if usable[j] and pf[j] > 0.0:
+            f += pf[j] * (a * abs(b[j]) + 0.5 * r * b[j] * b[j])
+    return f
+
+
+@nb.njit(cache=True, nogil=True)
+def enet_solve(C, c, b0, lam, l1_ratio, pf, usable, tol, max_sweeps):
+    """One penalty's elastic net, min 1/2 b'Cb - c'b + penalty, by
+    coordinate descent with covariance updates as `enet_path` (a full sweep,
+    then the active set to convergence, until a full sweep adds nothing; the
+    same convergence test), with Anderson extrapolation of the active-set
+    sweeps (Bertrand and Massias 2021): on correlated columns coordinate
+    descent converges linearly and slowly, along a few directions that the
+    last ANDERSON + 1 iterates reveal; the extrapolated point is kept when it
+    lowers the objective. Returns (b, sweeps)."""
+    k = C.shape[0]
+    a = lam * l1_ratio
+    r = lam * (1.0 - l1_ratio)
+    b = b0.copy()
+    g = c.copy()
+    for j in range(k):
+        if b[j] != 0.0:
+            for i in range(k):
+                g[i] -= b[j] * C[j, i]
+    is_active = np.zeros(k, dtype=np.bool_)
+    active = np.empty(k, dtype=np.int64)
+    n_active = 0
+    for j in range(k):
+        if usable[j] and (pf[j] == 0.0 or b[j] != 0.0):
+            is_active[j] = True
+            active[n_active] = j
+            n_active += 1
+    H = np.empty((ANDERSON + 1, k))
+    M = np.empty((ANDERSON, ANDERSON))
+    ge = np.empty(k)
+    sweeps = 0
+    while sweeps < max_sweeps:
+        dmax = 0.0
+        for j in range(k):
+            if not usable[j]:
+                continue
+            d = _update(j, b, g, C, a * pf[j], r * pf[j])
+            if d != 0.0:
+                if C[j, j] * d * d > dmax:
+                    dmax = C[j, j] * d * d
+                if not is_active[j]:
+                    is_active[j] = True
+                    active[n_active] = j
+                    n_active += 1
+        sweeps += 1
+        if dmax < tol:
+            break
+        nh = 0
+        H[0] = b
+        while sweeps < max_sweeps:
+            dmax = 0.0
+            for q in range(n_active):
+                j = active[q]
+                d = _update(j, b, g, C, a * pf[j], r * pf[j])
+                if C[j, j] * d * d > dmax:
+                    dmax = C[j, j] * d * d
+            sweeps += 1
+            if dmax < tol:
+                break
+            nh += 1
+            H[nh] = b
+            if nh == ANDERSON:
+                nh = 0
+                for x in range(ANDERSON):
+                    for y in range(x, ANDERSON):
+                        acc = 0.0
+                        for q in range(n_active):
+                            j = active[q]
+                            acc += (H[x + 1, j] - H[x, j]) * (H[y + 1, j] - H[y, j])
+                        M[x, y] = acc
+                        M[y, x] = acc
+                tr = 0.0
+                for x in range(ANDERSON):
+                    tr += M[x, x]
+                if tr > 0.0:
+                    for x in range(ANDERSON):
+                        M[x, x] += 1e-10 * tr
+                    z = np.linalg.solve(M, np.ones(ANDERSON))
+                    zs = np.sum(z)
+                    if zs != 0.0 and np.all(np.isfinite(z)):
+                        be = np.zeros(k)
+                        for x in range(ANDERSON):
+                            be += (z[x] / zs) * H[x + 1]
+                        for j in range(k):
+                            if not is_active[j]:
+                                be[j] = b[j]
+                        for i in range(k):
+                            acc = c[i]
+                            for q in range(n_active):
+                                j = active[q]
+                                acc -= C[i, j] * be[j]
+                            for j in range(k):
+                                if not is_active[j] and be[j] != 0.0:
+                                    acc -= C[i, j] * be[j]
+                            ge[i] = acc
+                        if (_quad_objective(be, c, ge, pf, usable, a, r)
+                                < _quad_objective(b, c, g, pf, usable, a, r)):
+                            b[:] = be
+                            g[:] = ge
+                H[0] = b
+    return b, sweeps
+
+
 def unpenalized_start(m: Moments, pf):
     """Least squares of y on the unpenalized covariates (zeros elsewhere)."""
     b = np.zeros(len(pf))
