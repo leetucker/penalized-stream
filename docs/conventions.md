@@ -173,6 +173,20 @@ effect of minus infinity for that level: probability zero, as an unpenalized
 fit gives it. A fold's model leaves a group out if its held-out rows have a
 level its training rows do not.
 
+Two solvers fit the same objective. `solver="streaming"` reads the stored
+rows once per Newton step and needs memory only for the information
+matrices. `solver="in_memory"` holds the rows in memory and fits by
+coordinate descent over them, as glmnet does: faster on samples small enough
+that each model's per-row state (16 bytes per row and outcome level) fits in
+the CPU's last-level cache, slower beyond that, where every pass over a
+column waits on memory. `solver="auto"`, the default, uses the in-memory
+solver when the rows fit in memory and that state fits in the cache, and
+otherwise streams. The two stop at the same `tol` by different tests, so
+their fits can differ by about the tolerance: at the default `tol=1e-7`, the
+streamed solver's deviance is typically within about 1e-5 of the exact
+path's, and the in-memory solver's within about 5e-5, close to glmnet's at
+its default `thresh`.
+
 ## The penalized ordered logit and probit
 
 `lasso_ologit_stream`, `lasso_oprobit_stream` and their

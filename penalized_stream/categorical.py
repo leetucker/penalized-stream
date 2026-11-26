@@ -275,19 +275,21 @@ SOLVERS = ("auto", "in_memory", "streaming")
 
 def _choose_solver(solver, model, n_folds, options):
     """`solver`, with ``"auto"`` the in-memory solver when its rows fit the
-    memory budget (``max_memory_gb``, else the machine's available memory),
-    else the streamed one."""
-    from ._inmemory import memory_gb
+    memory budget (``max_memory_gb``, else the machine's available memory)
+    and each model's per-row state fits in the CPU's last-level cache, else
+    the streamed one."""
+    from ._inmemory import fits_cache, memory_gb
     if model.kind != "multinomial":
         if solver == "in_memory":
-            raise ValueError("solver='in_memory' is not available for the ordered models yet")
+            raise ValueError("solver='in_memory' is the multinomial logit's; the ordered "
+                             "models use the streamed solver")
         return "streaming"
     if solver != "auto":
         return solver
     from hdfe_stream.core.resources import MemoryBudget
     budget = MemoryBudget(options.get("max_memory_gb"), options.get("memory_reserve"))
     need = memory_gb(model.ld, 1 + (n_folds or 0))
-    return "in_memory" if budget.fits(need) else "streaming"
+    return "in_memory" if fits_cache(model.ld) and budget.fits(need) else "streaming"
 
 
 def _run(fml, data, *, kind, link, levels, l1_ratio, penalty, unpenalized, weights,
@@ -417,7 +419,12 @@ _DOC = """
         once per Newton step and needs memory only for the information
         matrices. ``"auto"`` uses the in-memory solver when the rows of the
         full-sample and cross-validation models fit within ``max_memory_gb``
-        (else the machine's available memory), and otherwise streams. The
+        (else the machine's available memory) and each model's per-row
+        state, 16 bytes per row and outcome level, fits in the CPU's
+        last-level cache; otherwise it streams. Past the cache, coordinate
+        descent waits on memory for every row it reads and the streamed
+        solver is faster: on a laptop with a 12 MB cache, the switch comes
+        between 100,000 and 300,000 rows of a four-level outcome. The
         ordered models use the streamed solver.
     **options
         Options for the stored rows: ``workdir``, ``storage``, ``dtype``,

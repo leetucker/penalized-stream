@@ -763,6 +763,53 @@ class Rows:
         self.gptr = np.searchsorted(self.f[order], np.arange(G + 1)).astype(np.int64)
 
 
+# the last-level cache assumed where the machine does not report one
+DEFAULT_CACHE_BYTES = 32 * 2 ** 20
+
+
+def last_level_cache_bytes():
+    """The size of the largest CPU cache (bytes): Linux's /sys, macOS's
+    sysctl, else DEFAULT_CACHE_BYTES."""
+    import glob
+    import subprocess
+    import sys
+    best = 0
+    for d in glob.glob("/sys/devices/system/cpu/cpu0/cache/index*"):
+        try:
+            with open(f"{d}/type") as fh:
+                if fh.read().strip() == "Instruction":
+                    continue
+            with open(f"{d}/size") as fh:
+                text = fh.read().strip().upper()
+        except OSError:
+            continue
+        mult = {"K": 2 ** 10, "M": 2 ** 20, "G": 2 ** 30}.get(text[-1:], 1)
+        try:
+            best = max(best, int(text.rstrip("KMG")) * mult)
+        except ValueError:
+            continue
+    if not best and sys.platform == "darwin":
+        for key in ("hw.l3cachesize", "hw.perflevel0.l2cachesize", "hw.l2cachesize"):
+            try:
+                v = int(subprocess.run(["sysctl", "-n", key], capture_output=True,
+                                       text=True, timeout=5).stdout.strip() or 0)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                v = 0
+            if v > 0:
+                best = v
+                break
+    return best or DEFAULT_CACHE_BYTES
+
+
+def fits_cache(ld):
+    """Whether one model's per-row state (the working residual and the
+    probabilities its curvature is at, rows x levels each) fits in the
+    last-level cache. Coordinate descent reads a row's state once for every
+    design column it is in, so past the cache every read goes to memory, and
+    the streamed solver, which reads the rows in order, is faster."""
+    return 2 * ld.n_obs * len(ld.levels) * 8 <= last_level_cache_bytes()
+
+
 def memory_gb(ld, n_models):
     """About the memory the in-memory solver needs: the sparse design
     (values and row indices) and, per row, the outcome, weights, group and

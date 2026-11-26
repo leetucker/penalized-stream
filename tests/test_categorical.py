@@ -389,3 +389,16 @@ def test_labels_and_level_order(workdir):
     # the symmetric form does not depend on which level comes first
     c1, c2 = m.coef(), m2.coef()
     assert max(abs(c1[t] - c2[t]) for t in c2) < 1e-6
+
+
+def test_auto_solver(workdir, monkeypatch):
+    import penalized_stream._inmemory as im
+    df, rhs = _data(n=500, seed=21)
+    kw = dict(penalty="aic", n_lambdas=5, workdir=workdir)
+    assert lasso_mlogit_stream(f"ym ~ {rhs}", df, **kw).diagnostics["solver"] == "in_memory"
+    # a model's per-row state larger than the cache: streamed
+    monkeypatch.setattr(im, "last_level_cache_bytes", lambda: 1024)
+    assert lasso_mlogit_stream(f"ym ~ {rhs}", df, **kw).diagnostics["solver"] == "streaming"
+    assert lasso_ologit_stream(f"yo ~ {rhs}", df, **kw).diagnostics["solver"] == "streaming"
+    with pytest.raises(ValueError, match="multinomial"):
+        lasso_ologit_stream(f"yo ~ {rhs}", df, solver="in_memory", **kw)
