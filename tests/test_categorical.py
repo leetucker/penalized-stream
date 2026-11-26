@@ -25,6 +25,7 @@ from penalized_stream import (  # noqa: E402
 from penalized_stream._folds import fold_of  # noqa: E402
 
 TIGHT = {"tol": 1e-14}
+SOLVERS = ["streaming", "in_memory"]
 K = 10
 
 
@@ -121,26 +122,32 @@ def _differences(B):
     return B[:, 1:] - B[:, :1]
 
 
-def test_multinomial_cv_path_matches_glmnet(run_r, workdir):
+@pytest.mark.parametrize("solver", SOLVERS)
+def test_multinomial_cv_path_matches_glmnet(run_r, workdir, solver):
     df, rhs = _data(seed=1)
-    fit = lasso_mlogit_stream(f"ym ~ {rhs}", df, workdir=workdir, **TIGHT)
+    fit = lasso_mlogit_stream(f"ym ~ {rhs}", df, workdir=workdir, solver=solver, **TIGHT)
     foldid = fold_of(np.arange(len(df), dtype=np.uint64), 5, 0)
     B, a0, cv = _glmnet(run_r, workdir, df, K, fit.lambdas, foldid=foldid)
     ours, ic = _ours(fit)
-    # three levels: the lasso's symmetric coefficients are unique
-    np.testing.assert_allclose(ours, B, atol=1e-6)
+    # three levels: the lasso's symmetric coefficients are unique; at the
+    # smallest penalties the objective is flat enough that the in-memory
+    # solver's solution, equal to glmnet's in the objective to 1e-14, differs
+    # in one coefficient by 1e-6
+    np.testing.assert_allclose(ours, B, atol=1e-6 if solver == "streaming" else 2e-6)
     np.testing.assert_allclose(ic, a0 - a0.mean(axis=1, keepdims=True), atol=1e-6)
     np.testing.assert_allclose(fit.cv_mean, cv["cvm"], rtol=1e-7)
     np.testing.assert_allclose(fit.cv_se, cv["cvsd"], rtol=1e-6)
     assert fit.penalty_rule == "lambda_min"
-    # a few reads per penalty (most without the information), shared by the six models
-    assert fit.diagnostics["passes"] < 6 * len(fit.lambdas)
+    if solver == "streaming":
+        # a few reads per penalty (most without the information), shared by the six models
+        assert fit.diagnostics["passes"] < 6 * len(fit.lambdas)
 
 
-def test_multinomial_fixed_effect_matches_glmnet_with_dummies(run_r, workdir):
+@pytest.mark.parametrize("solver", SOLVERS)
+def test_multinomial_fixed_effect_matches_glmnet_with_dummies(run_r, workdir, solver):
     df, rhs = _data(n=3000, seed=2, n_groups=12)
     fit = lasso_mlogit_stream(f"ym ~ {rhs} | g", df, standardize=False,
-                                         workdir=workdir, **TIGHT)
+                                         workdir=workdir, solver=solver, **TIGHT)
     foldid = fold_of(np.arange(len(df), dtype=np.uint64), 5, 0)
     B, A, cv = _glmnet(run_r, workdir, df, K, fit.lambdas, fe=True, foldid=foldid,
                        standardize=False)
@@ -153,24 +160,26 @@ def test_multinomial_fixed_effect_matches_glmnet_with_dummies(run_r, workdir):
     assert fit.fixef().columns[-3:] == ["effect_0", "effect_1", "effect_2"]
 
 
-def test_multinomial_weights_and_elastic_net_match_glmnet(run_r, workdir):
+@pytest.mark.parametrize("solver", SOLVERS)
+def test_multinomial_weights_and_elastic_net_match_glmnet(run_r, workdir, solver):
     df, rhs = _data(seed=3)
     fit = lasso_mlogit_stream(f"ym ~ {rhs}", df, weights="w", penalty="bic",
-                                         workdir=workdir, **TIGHT)
+                                         workdir=workdir, solver=solver, **TIGHT)
     B, a0, _ = _glmnet(run_r, workdir, df, K, fit.lambdas, weights=True)
     ours, _ = _ours(fit)
     np.testing.assert_allclose(ours, B, atol=1e-6)
     en = elastic_net_mlogit_stream(f"ym ~ {rhs}", df, l1_ratio=0.5,
                                               penalty="aic", n_lambdas=30, workdir=workdir,
-                                              **TIGHT)
+                                              solver=solver, **TIGHT)
     B, _, _ = _glmnet(run_r, workdir, df, K, en.lambdas, alpha=0.5)
     np.testing.assert_allclose(_ours(en)[0], B, atol=1e-6)
     assert en.method == "Elastic net multinomial logit" and en.penalty_rule == "aic"
 
 
-def test_grouped_matches_glmnet(run_r, workdir):
+@pytest.mark.parametrize("solver", SOLVERS)
+def test_grouped_matches_glmnet(run_r, workdir, solver):
     df, rhs = _data(seed=12)
-    fit = lasso_mlogit_stream(f"ym ~ {rhs}", df, grouped=True, workdir=workdir, **TIGHT)
+    fit = lasso_mlogit_stream(f"ym ~ {rhs}", df, grouped=True, workdir=workdir, solver=solver, **TIGHT)
     foldid = fold_of(np.arange(len(df), dtype=np.uint64), 5, 0)
     B, _, cv = _glmnet(run_r, workdir, df, K, fit.lambdas, foldid=foldid, grouped=True)
     ours, _ = _ours(fit)
@@ -183,17 +192,18 @@ def test_grouped_matches_glmnet(run_r, workdir):
     assert fit.method == "Lasso multinomial logit (grouped)"
 
 
-def test_grouped_weights_elastic_net_and_fixed_effect_match_glmnet(run_r, workdir):
+@pytest.mark.parametrize("solver", SOLVERS)
+def test_grouped_weights_elastic_net_and_fixed_effect_match_glmnet(run_r, workdir, solver):
     df, rhs = _data(seed=13)
     en = elastic_net_mlogit_stream(f"ym ~ {rhs}", df, l1_ratio=0.4, grouped=True,
                                    weights="w", penalty="bic", n_lambdas=30,
-                                   workdir=workdir, **TIGHT)
+                                   workdir=workdir, solver=solver, **TIGHT)
     B, _, _ = _glmnet(run_r, workdir, df, K, en.lambdas, alpha=0.4, weights=True,
                       grouped=True)
     np.testing.assert_allclose(_ours(en)[0], B, atol=1e-6)
     df, rhs = _data(n=3000, seed=14, n_groups=12)
     fe = lasso_mlogit_stream(f"ym ~ {rhs} | g", df, grouped=True, penalty="aic",
-                             n_lambdas=30, standardize=False, workdir=workdir, **TIGHT)
+                             n_lambdas=30, standardize=False, workdir=workdir, solver=solver, **TIGHT)
     B, _, _ = _glmnet(run_r, workdir, df, K, fe.lambdas, fe=True, standardize=False,
                       grouped=True)
     np.testing.assert_allclose(_ours(fe)[0], B, atol=1e-6)

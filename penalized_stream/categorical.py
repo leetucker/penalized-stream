@@ -270,9 +270,29 @@ def _report(model, path):
             path.u[:, cut], sd[[cnames.index(nm) for nm in covs]])
 
 
+SOLVERS = ("auto", "in_memory", "streaming")
+
+
+def _choose_solver(solver, model, n_folds, options):
+    """`solver`, with ``"auto"`` the in-memory solver when its rows fit the
+    memory budget (``max_memory_gb``, else the machine's available memory),
+    else the streamed one."""
+    from ._inmemory import memory_gb
+    if model.kind != "multinomial":
+        if solver == "in_memory":
+            raise ValueError("solver='in_memory' is not available for the ordered models yet")
+        return "streaming"
+    if solver != "auto":
+        return solver
+    from hdfe_stream.core.resources import MemoryBudget
+    budget = MemoryBudget(options.get("max_memory_gb"), options.get("memory_reserve"))
+    need = memory_gb(model.ld, 1 + (n_folds or 0))
+    return "in_memory" if budget.fits(need) else "streaming"
+
+
 def _run(fml, data, *, kind, link, levels, l1_ratio, penalty, unpenalized, weights,
          weights_type, n_folds, fold_by, seed, n_lambdas, lambda_min_ratio, standardize, tol,
-         options, grouped=False):
+         options, grouped=False, solver="auto"):
     if not 0.0 <= l1_ratio <= 1.0:
         raise ValueError("l1_ratio must be between 0 and 1")
     needs_cv = penalty in _fit.CV_RULES
@@ -283,6 +303,8 @@ def _run(fml, data, *, kind, link, levels, l1_ratio, penalty, unpenalized, weigh
             isinstance(penalty, (int, float)) and not isinstance(penalty, bool))):
         raise ValueError(f"penalty must be a number, 'cv', 'cv_1se' or one of "
                          f"{_fit.CRITERIA}; got {penalty!r}")
+    if solver not in SOLVERS:
+        raise ValueError(f"solver must be one of {SOLVERS}; got {solver!r}")
     options = dict(options)
     n_threads = options.pop("n_threads", None)
     folds = n_folds if needs_cv else None
@@ -296,12 +318,15 @@ def _run(fml, data, *, kind, link, levels, l1_ratio, penalty, unpenalized, weigh
             ld = model.ld
             m = len(ld.levels) if kind == "multinomial" else 1
             keep_eff = ld.fe is not None and ld.n_groups * m * n_lambdas <= 5_000_000
+            chosen = _choose_solver(solver, model, folds, options)
+            info["solver"] = chosen
             path = _categorical.fit_path(model, l1_ratio=l1_ratio, penalty=penalty
                                          if not isinstance(penalty, str) else None,
                                          n_lambdas=n_lambdas,
                                          lambda_min_ratio=lambda_min_ratio,
                                          standardize=standardize, tol=tol, cv=needs_cv,
-                                         keep_effects_path=keep_eff, grouped=grouped)
+                                         keep_effects_path=keep_eff, grouped=grouped,
+                                         solver=chosen)
             index, rule = _fit.choose(path, penalty)
             effects = path.effects
             if ld.fe is not None:
@@ -313,7 +338,7 @@ def _run(fml, data, *, kind, link, levels, l1_ratio, penalty, unpenalized, weigh
                                                   penalty=float(path.lambdas[index]),
                                                   n_lambdas=n_lambdas, lambda_min_ratio=None,
                                                   standardize=standardize, tol=tol, cv=False,
-                                                  grouped=grouped)
+                                                  grouped=grouped, solver=chosen)
                     effects = again.effects
                     info["effects_refit_passes"] = again.timings["passes"]
                 if kind == "ordered":
@@ -385,6 +410,15 @@ _DOC = """
     tol : float, default 1e-7
         Convergence of each penalty's Newton steps: the largest change in a
         coefficient, squared and weighted by its information.
+    solver : {{"auto", "in_memory", "streaming"}}, default "auto"
+        How each penalty's fit is computed. ``"in_memory"`` holds the rows in
+        memory and fits by coordinate descent over them, as glmnet does: the
+        faster choice when the rows fit. ``"streaming"`` reads the stored rows
+        once per Newton step and needs memory only for the information
+        matrices. ``"auto"`` uses the in-memory solver when the rows of the
+        full-sample and cross-validation models fit within ``max_memory_gb``
+        (else the machine's available memory), and otherwise streams. The
+        ordered models use the streamed solver.
     **options
         Options for the stored rows: ``workdir``, ``storage``, ``dtype``,
         ``block_mb``, ``chunk_mb``, ``max_memory_gb``, ``verbose``; and
@@ -448,24 +482,27 @@ def _lasso(kind, link):
             unpenalized=None, weights=None, weights_type: str = "aweights", n_folds: int = 5,
             fold_by: str | None = None, seed: int = 0, n_lambdas: int = 100,
             lambda_min_ratio: float | None = None, standardize: bool = True,
-            tol: float = 1e-7, **options) -> PenalizedCategoricalResult:
+            tol: float = 1e-7, solver: str = "auto",
+            **options) -> PenalizedCategoricalResult:
         return _run(fml, data, kind=kind, link=link, levels=levels, l1_ratio=1.0,
                     penalty=penalty, unpenalized=unpenalized, weights=weights,
                     weights_type=weights_type, n_folds=n_folds, fold_by=fold_by, seed=seed,
                     n_lambdas=n_lambdas, lambda_min_ratio=lambda_min_ratio,
-                    standardize=standardize, tol=tol, options=options)
+                    standardize=standardize, tol=tol, options=options, solver=solver)
 
     def fit_mlogit(fml: str, data: Any, *, penalty: str | float = "cv", grouped: bool = False,
                    levels=None, unpenalized=None, weights=None,
                    weights_type: str = "aweights", n_folds: int = 5,
                    fold_by: str | None = None, seed: int = 0, n_lambdas: int = 100,
                    lambda_min_ratio: float | None = None, standardize: bool = True,
-                   tol: float = 1e-7, **options) -> PenalizedCategoricalResult:
+                   tol: float = 1e-7, solver: str = "auto",
+            **options) -> PenalizedCategoricalResult:
         return _run(fml, data, kind=kind, link=link, levels=levels, l1_ratio=1.0,
                     penalty=penalty, unpenalized=unpenalized, weights=weights,
                     weights_type=weights_type, n_folds=n_folds, fold_by=fold_by, seed=seed,
                     n_lambdas=n_lambdas, lambda_min_ratio=lambda_min_ratio,
-                    standardize=standardize, tol=tol, options=options, grouped=grouped)
+                    standardize=standardize, tol=tol, options=options, grouped=grouped,
+                    solver=solver)
     d = _KIND_DOC[(kind, link)]
     if kind == "multinomial":
         fit = fit_mlogit
@@ -480,26 +517,27 @@ def _elastic_net(kind, link):
             levels=None, unpenalized=None, weights=None, weights_type: str = "aweights",
             n_folds: int = 5, fold_by: str | None = None, seed: int = 0,
             n_lambdas: int = 100, lambda_min_ratio: float | None = None,
-            standardize: bool = True, tol: float = 1e-7,
+            standardize: bool = True, tol: float = 1e-7, solver: str = "auto",
             **options) -> PenalizedCategoricalResult:
         return _run(fml, data, kind=kind, link=link, levels=levels, l1_ratio=float(l1_ratio),
                     penalty=penalty, unpenalized=unpenalized, weights=weights,
                     weights_type=weights_type, n_folds=n_folds, fold_by=fold_by, seed=seed,
                     n_lambdas=n_lambdas, lambda_min_ratio=lambda_min_ratio,
-                    standardize=standardize, tol=tol, options=options)
+                    standardize=standardize, tol=tol, options=options, solver=solver)
 
     def fit_mlogit(fml: str, data: Any, *, l1_ratio: float = 0.5,
                    penalty: str | float = "cv", grouped: bool = False, levels=None,
                    unpenalized=None, weights=None, weights_type: str = "aweights",
                    n_folds: int = 5, fold_by: str | None = None, seed: int = 0,
                    n_lambdas: int = 100, lambda_min_ratio: float | None = None,
-                   standardize: bool = True, tol: float = 1e-7,
+                   standardize: bool = True, tol: float = 1e-7, solver: str = "auto",
                    **options) -> PenalizedCategoricalResult:
         return _run(fml, data, kind=kind, link=link, levels=levels, l1_ratio=float(l1_ratio),
                     penalty=penalty, unpenalized=unpenalized, weights=weights,
                     weights_type=weights_type, n_folds=n_folds, fold_by=fold_by, seed=seed,
                     n_lambdas=n_lambdas, lambda_min_ratio=lambda_min_ratio,
-                    standardize=standardize, tol=tol, options=options, grouped=grouped)
+                    standardize=standardize, tol=tol, options=options, grouped=grouped,
+                    solver=solver)
     d = _KIND_DOC[(kind, link)]
     if kind == "multinomial":
         fit = fit_mlogit

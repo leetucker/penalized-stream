@@ -671,9 +671,122 @@ class _Path:
         return np.unique(self.lay.col[bad])
 
 
+class _InMemoryPath(_Path):
+    """The path's state with the rows held in memory (`_inmemory`): each
+    penalty's solve and the gradients by coordinate descent over the rows;
+    the streamed passes only for the setup (the columns with variation)
+    and the elastic net's degrees of freedom."""
+
+    def __init__(self, model, layout, **kw):
+        from . import _inmemory as im
+        super().__init__(model, layout, **kw)
+        if layout.multinomial is False:
+            raise NotImplementedError("the in-memory solver is the multinomial logit's here")
+        self.im = im
+        self.rows = im.Rows(self.ld)
+        k, J = layout.k, layout.J
+        self.free = np.zeros((k, J), np.bool_)
+        self.free[layout.col, layout.level] = True
+        self.sym_cols = np.zeros(k, np.bool_)
+        self.sym_cols[layout.col[layout.sym]] = True
+        self._grad = [None] * len(self.models)
+        self._ll = [None] * len(self.models)
+        # one tolerance for the outer and inner iterations, as glmnet's: the
+        # extrapolation, not a tight inner solve, is what makes the tail fast
+        self.inner_tol = self.tol
+        # its iterations are cheap (most reuse the curvature, with about one
+        # sweep each), and on a tight tolerance it takes more of them
+        self.max_outer = 20 * self.max_outer
+
+    # the state as the kernels take it
+    def _B(self, m):
+        B = np.zeros((self.lay.k, self.lay.J))
+        B[self.lay.col, self.lay.level] = self.u[m]
+        return B
+
+    def _weights(self, m):
+        r = self.rows
+        w = r.w * self.models[m][r.split]
+        if self.fe:
+            w = w * self.included[m][r.f]
+        return np.ascontiguousarray(w)
+
+    def _effects_array(self, m):
+        if self.fe:
+            return np.ascontiguousarray(self.a[m])
+        return np.zeros((1, self.lay.J))
+
+    def _update(self, m):
+        r = self.rows
+        B, A = self._B(m), self._effects_array(m)
+        grad, p = self.im._mnl_scores(r.indptr, r.indices, r.values, r.y, self._weights(m),
+                                      r.f, self.fe, B, A, self.ld.n_splits, r.split)
+        include = (self.included[m][r.f] if self.fe else np.ones(r.n, np.bool_))
+        self._ll[m] = self.im._split_loglik(p, r.y, r.w, r.split, self.ld.n_splits, include)
+        self._grad[m] = grad[self.lay.col, self.lay.level]
+
+    def refresh(self, ms, cols, information=True):
+        for m in ms:
+            self._update(m)
+        if information:
+            # the information (the setup's): the streamed pass's
+            super().refresh(ms, cols, information=True)
+
+    def split_loglik(self, m):
+        if self._ll[m] is None:
+            self._update(m)
+        return self._ll[m]
+
+    def scores(self, m):
+        if self._grad[m] is None:
+            self._update(m)
+        return np.abs(self._grad[m]) / self.s[m] / self.W[m]
+
+    def df_information(self, cols):
+        super().refresh([0], np.asarray(sorted(cols), dtype=np.int64), information=True)
+        return self.info[0][:2]
+
+    def solve(self, lam, cols, ms):
+        r = self.rows
+        pen = self.usable_cols & (self.pf_cols > 0)
+        cols_arr = np.asarray(sorted(int(c) for c in cols), dtype=np.int64)
+        pf = np.ascontiguousarray(self.pf_cols)
+        ic = -1 if self.lay.intercept is None else int(self.lay.intercept)
+
+        def one(m):
+            B, A = self._B(m), self._effects_array(m)
+            o, sw = self.im._mnl_solve(
+                r.indptr, r.indices, r.values, r.y, self._weights(m), r.f, r.gptr, r.grows,
+                self.fe, B, A, self.free, pen, self.sym_cols,
+                np.ascontiguousarray(self.sd_cols[m]), pf, cols_arr, float(lam), self.l1,
+                self.grouped, float(self.W[m]), self.tol, self.inner_tol, self.max_outer, ic)
+            self.u[m] = B[self.lay.col, self.lay.level]
+            if self.fe:
+                self.a[m] = A
+            self._update(m)
+            return int(o), int(sw)
+
+        # the models (the full sample's and each fold's) are independent: one
+        # thread each (the kernels release the GIL)
+        n_workers = min(len(ms), max(1, nb.get_num_threads()))
+        if n_workers > 1:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(n_workers) as ex:
+                res = list(ex.map(one, ms))
+        else:
+            res = [one(m) for m in ms]
+        outer = {}
+        for m, (o, sw) in zip(ms, res, strict=True):
+            outer[m] = o
+            self.inner_sweeps = getattr(self, "inner_sweeps", 0) + sw
+            self.solves = getattr(self, "solves", 0) + 1
+            self.outer_total = getattr(self, "outer_total", 0) + o
+        return outer
+
+
 def fit_path(model: CategoricalModel, *, l1_ratio, penalty, n_lambdas, lambda_min_ratio,
              standardize, tol, cv=True, max_outer=50, keep_effects_path=False,
-             grouped=False) -> CategoricalPath:
+             grouped=False, solver="streaming") -> CategoricalPath:
     """The path (or the warm-start path to a given value), with
     cross-validation over the folds when `cv`, and information criteria."""
     from ._fit import penalty_factors
@@ -690,8 +803,9 @@ def fit_path(model: CategoricalModel, *, l1_ratio, penalty, n_lambdas, lambda_mi
     if grouped and ld.model != "multinomial":
         raise ValueError("grouped=True is the multinomial logit's (a covariate's coefficients "
                          "for every level together)")
-    st = _Path(model, lay, pf=pf_cols, l1_ratio=l1_ratio, standardize=standardize, tol=tol,
-               cv=cv, max_outer=max_outer, grouped=grouped)
+    engine = _InMemoryPath if solver == "in_memory" else _Path
+    st = engine(model, lay, pf=pf_cols, l1_ratio=l1_ratio, standardize=standardize, tol=tol,
+                cv=cv, max_outer=max_outer, grouped=grouped)
     M = len(st.models)
     allc = np.arange(k)
     # the null fit's information for every column, once (model 0), for which
