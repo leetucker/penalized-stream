@@ -719,8 +719,9 @@ class _InMemoryPath(_Path):
         self.sym_cols[layout.col[layout.sym]] = True
         self._grad = [None] * len(self.models)
         self._ll = [None] * len(self.models)
-        # one tolerance for the outer and inner iterations, as glmnet's: the
-        # extrapolation, not a tight inner solve, is what makes the tail fast
+        # one tolerance for the outer and inner iterations (an inexact Newton
+        # method; see `_inmemory`): measured, the extrapolation, not a tight
+        # inner solve, is what makes the tail fast
         self.inner_tol = self.tol
         # its iterations are cheap (most reuse the curvature, with about one
         # sweep each), and on a tight tolerance it takes more of them

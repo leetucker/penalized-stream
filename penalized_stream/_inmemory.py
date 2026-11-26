@@ -1,7 +1,7 @@
 """The in-memory solver for the penalized multinomial logit (``solver="in_memory"``):
 the rows held in memory as a sparse design, and each penalty's fit by
-coordinate descent over them, as glmnet does, in place of the streamed
-passes' information matrices.
+coordinate descent over them (Friedman, Hastie and Tibshirani 2010), in
+place of the streamed passes' information matrices.
 
 Each outer iteration takes the Newton quadratic of the log-likelihood in the
 linear predictors -- per row the gradient r_i = w_i (y_i - p_i) and the
@@ -17,11 +17,27 @@ small and solved exactly: a lasso with the shift common to the levels
 (ungrouped), the group norm (grouped), or a linear system (an unpenalized
 block). A step that raises the objective is halved.
 
-The outer and inner iterations share one tolerance, as glmnet's do. On
-correlated columns (a factor's indicators) coordinate descent converges
-linearly and slowly; every ANDERSON + 1 iterations the iterates are
-extrapolated (Anderson acceleration, Bertrand and Massias 2021), and the
-extrapolated point is kept when it lowers the objective.
+The outer and inner iterations share one tolerance: an inexact proximal
+Newton method (Lee, Sun and Saunders 2014; Yuan, Ho and Lin 2012), each
+quadratic solved only as accurately as the outer iteration's progress
+warrants. On correlated columns (a factor's indicators) coordinate descent
+converges linearly and slowly; every ANDERSON + 1 iterations the iterates
+are extrapolated (Anderson acceleration, Anderson 1965, regularized as in
+Scieur, d'Aspremont and Bach 2016 and safeguarded as in Bertrand and Massias
+2021, who extrapolate coordinate descent's sweeps; here it is the outer
+iterates), and the extrapolated point is kept only when it lowers the
+objective.
+
+Sources. Coordinate descent with a working residual (each update costs the
+column's nonzeros), warm starts down the path, and the active-set strategy
+are Friedman, Hastie and Tibshirani's (2010), as is the multinomial logit's
+symmetric form, with each covariate's shift across the levels set by the
+penalty. The grouped penalty's block update is
+Simon, Friedman and Hastie's (2013). The screening is Tibshirani et al.'s
+(2012) sequential strong rule. Reusing the curvature for a few iterations is
+a lazy Hessian (Doikov, Chayti and Jaggi 2023). The implicit centering of
+the columns is a reparametrization of the intercept (as Frisch-Waugh-Lovell
+partialling), done with sums so that the design stays sparse.
 
 The objective, the standardization, the penalty path, the screening and the
 cross-validation are the streamed solver's (`_categorical`): this module
@@ -292,7 +308,7 @@ def _mnl_solve(indptr, indices, values, y, w, f, gptr, grows, has_fe, B, A, free
     outer iterations and the inner sweeps.
 
     With an intercept (column `ic`, no fixed effect) the covariates are
-    centered, as glmnet's are: each column's block is solved in x - mean(x),
+    centered: each column's block is solved in x - mean(x),
     which the intercept would otherwise be bound up with (0/1 indicators and
     a column of ones slow coordinate descent to a crawl), without making
     the design dense -- the centering's part of each block's gradient and

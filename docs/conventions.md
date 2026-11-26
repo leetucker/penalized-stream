@@ -128,7 +128,7 @@ The logit, probit and Poisson model have the same two solvers as the
 multinomial logit (below). `solver="streaming"` reads the stored rows once
 per Newton step and forms each model's information matrix;
 `solver="in_memory"` holds the rows in memory and fits by coordinate descent
-over them. The in-memory solver is
+over them ([How it works](how_it_works.md#sources)). The in-memory solver is
 much faster on wide designs, where the information matrix of hundreds of
 indicator columns is costly to form and to solve: with about 1,000 columns it
 was 10 to 70 times faster at every size from 10,000 to a million rows. On
@@ -196,8 +196,9 @@ level its training rows do not.
 Two solvers fit the same objective. `solver="streaming"` reads the stored
 rows once per Newton step and needs memory only for the information
 matrices. `solver="in_memory"` holds the rows in memory and fits by
-coordinate descent over them, as glmnet does: faster on small samples, slower
-on large ones, where every pass over a column waits on memory.
+coordinate descent over them ([How it works](how_it_works.md#sources)):
+faster on small samples, slower on large ones, where every pass over a column
+waits on memory.
 `solver="auto"`, the default, uses the in-memory solver when the rows fit in
 memory and each model's per-row state (16 bytes per row and outcome level)
 fits in both the CPU's last-level cache and 6 MB, about 100,000 rows of a

@@ -414,7 +414,8 @@ _DOC = """
         coefficient, squared and weighted by its information.
     solver : {{"auto", "in_memory", "streaming"}}, default "auto"
         How each penalty's fit is computed. ``"in_memory"`` holds the rows in
-        memory and fits by coordinate descent over them, as glmnet does: the
+        memory and fits by coordinate descent over them (Friedman, Hastie and
+        Tibshirani 2010): the
         faster choice when the rows fit. ``"streaming"`` reads the stored rows
         once per Newton step and needs memory only for the information
         matrices. ``"auto"`` uses the in-memory solver when the rows of the

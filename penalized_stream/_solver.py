@@ -82,10 +82,11 @@ def enet_path(C, c, b0, lambdas, l1_ratio, pf, usable, tol, max_sweeps):
     """Elastic-net path by coordinate descent with covariance updates.
 
     Keeps g = c - C b, so an update costs O(k) and a sweep that changes
-    nothing O(k) in all; glmnet's strategy of a full sweep, then the active
-    set to convergence, until a full sweep adds nothing. `b0` is the start
-    (the unpenalized coefficients' least-squares fit). Convergence: every
-    C_jj d_j^2 below `tol` (glmnet's test).
+    nothing O(k) in all (the covariance updates of Friedman, Hastie and
+    Tibshirani 2010), with their active-set strategy: a full sweep, then the active set to convergence, until a full
+    sweep adds nothing. `b0` is the start (the unpenalized coefficients'
+    least-squares fit). Convergence: every C_jj d_j^2 below `tol` (twice a
+    coordinate's decrease in the objective).
     """
     k = C.shape[0]
     L = lambdas.shape[0]
@@ -448,8 +449,8 @@ def _group_update(gi, s, e, b, g, C, w, l1, l2):
 @nb.njit(cache=True, nogil=True)
 def group_path(C, c, b0, starts, weights, lambdas, l1_ratio, tol, max_sweeps):
     """The group-lasso path by block coordinate descent, in orthonormalized
-    coordinates (each group's block of C is the identity); glmnet's active-set
-    strategy, by group. A group's penalty is lam * w_g * (l1_ratio ||b_g|| +
+    coordinates (each group's block of C is the identity; Simon, Friedman and
+    Hastie 2013), with the active-set strategy of `enet_path`, by group. A group's penalty is lam * w_g * (l1_ratio ||b_g|| +
     (1 - l1_ratio)/2 ||b_g||^2), w_g = sqrt(its rank): grpreg's, whose ridge part
     is weighted by the group too. Convergence: every group's squared change
     below `tol`."""

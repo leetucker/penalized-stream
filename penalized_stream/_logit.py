@@ -19,10 +19,13 @@ Every cross-validation model (the full sample, and each fold's training
 rows) moves along the path in step with the others, so that one read of the
 rows serves them all: each pass evaluates every model that has not yet
 converged at the current penalty, and returns each held-out fold's
-log-likelihood at its model's coefficients as well. Screening (glmnet's
-sequential strong rule) keeps each pass's information to the covariates that
-can be active, with the optimality conditions checked on the full gradient
-afterwards.
+log-likelihood at its model's coefficients as well. Screening (the
+sequential strong rule of Tibshirani et al. 2012) keeps each pass's
+information to the covariates that can be active, with the optimality
+conditions checked on the full gradient afterwards. The proximal Newton
+iteration is Lee, Sun and Saunders' (2014): a quadratic model of the
+log-likelihood, minimized with the penalty, and a step halved until the
+objective decreases.
 """
 
 from __future__ import annotations
