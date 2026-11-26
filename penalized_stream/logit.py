@@ -118,11 +118,32 @@ def _rigorous_lambda(n, p, c, gamma):
     return float(c * norm.ppf(1.0 - gamma / (2.0 * p)) / (4.0 * np.sqrt(n)))
 
 
+SOLVERS = ("auto", "in_memory", "streaming")
+
+
+def _choose_solver(solver, model, n_folds, options):
+    """`solver`, with ``"auto"`` the in-memory solver when its rows fit the
+    memory budget (``max_memory_gb``, else the machine's available memory)
+    and it should be the faster (`_inmemory_glm.prefers_in_memory`: a wide
+    design, or few enough rows), else the streamed one."""
+    if solver != "auto":
+        return solver
+    from hdfe_stream.core.resources import MemoryBudget
+
+    from ._inmemory_glm import memory_gb, prefers_in_memory
+    n_models = 1 + (n_folds or 0)
+    budget = MemoryBudget(options.get("max_memory_gb"), options.get("memory_reserve"))
+    fast = prefers_in_memory(model.ld, n_models)
+    return "in_memory" if fast and budget.fits(memory_gb(model.ld, n_models)) else "streaming"
+
+
 def _run(fml, data, *, l1_ratio, penalty, unpenalized, weights, weights_type, n_folds,
          fold_by, seed, n_lambdas, lambda_min_ratio, standardize, tol, rigorous_options,
-         options, family="logit"):
+         options, family="logit", solver="auto"):
     if not 0.0 <= l1_ratio <= 1.0:
         raise ValueError("l1_ratio must be between 0 and 1")
+    if solver not in SOLVERS:
+        raise ValueError(f"solver must be one of {SOLVERS}; got {solver!r}")
     needs_cv = penalty in _fit.CV_RULES
     rigorous = penalty == "rigorous"
     if rigorous and l1_ratio != 1.0:
@@ -143,7 +164,8 @@ def _run(fml, data, *, l1_ratio, penalty, unpenalized, weights, weights_type, n_
                              weights_type=weights_type, n_folds=folds, fold_by=fold_by,
                              seed=seed, options=options, family=family)
         try:
-            info = {}
+            chosen = _choose_solver(solver, model, folds, options)
+            info = {"solver": chosen}
             value = penalty
             if rigorous:
                 ro = dict(rigorous_options or {})
@@ -159,7 +181,8 @@ def _run(fml, data, *, l1_ratio, penalty, unpenalized, weights, weights_type, n_
             path = _logit.fit_path(model, l1_ratio=l1_ratio, penalty=value,
                                    n_lambdas=n_lambdas, lambda_min_ratio=lambda_min_ratio,
                                    standardize=standardize, tol=tol, cv=needs_cv,
-                                   keep_effects_path=model.ld.n_groups * n_lambdas <= 5_000_000)
+                                   keep_effects_path=model.ld.n_groups * n_lambdas <= 5_000_000,
+                                   solver=chosen)
             if rigorous:
                 index, rule = len(path.lambdas) - 1, "rigorous"
             else:
@@ -171,7 +194,7 @@ def _run(fml, data, *, l1_ratio, penalty, unpenalized, weights, weights_type, n_
                 again = _logit.fit_path(model, l1_ratio=l1_ratio,
                                         penalty=float(path.lambdas[index]), n_lambdas=n_lambdas,
                                         lambda_min_ratio=None, standardize=standardize,
-                                        tol=tol, cv=False)
+                                        tol=tol, cv=False, solver=chosen)
                 effects = again.effects
                 info["effects_refit_passes"] = again.timings["passes"]
         finally:
@@ -197,9 +220,10 @@ _DOC = """
     Minimizes ``-(1/W) sum_i w_i loglik_i + penalty * {form}`` over
     standardized covariates, W the sum of the weights: glmnet's {objective}
     objective. The intercept, or with one absorbed fixed effect each group's
-    effect, is not penalized. Each step of the fit is one read of the data
-    (stored once, by hdfe-stream), shared by the cross-validation's models; a
-    path takes a few reads per penalty.
+    effect, is not penalized. The data are stored once, by hdfe-stream. With
+    the streamed solver each Newton step is one read of them, shared by the
+    cross-validation's models, and a path takes a few reads per penalty; the
+    in-memory solver (`solver`) holds them in memory instead.
 
     Parameters
     ----------
@@ -235,6 +259,21 @@ _DOC = """
     tol : float, default 1e-7
         Convergence of each penalty's Newton steps: the largest change in a
         coefficient, squared and weighted by its information.
+    solver : {{"auto", "in_memory", "streaming"}}, default "auto"
+        How each penalty's fit is computed. ``"in_memory"`` holds the rows in
+        memory and fits by coordinate descent over them; ``"streaming"``
+        reads the stored rows once per Newton step and needs memory only for
+        the information matrices. ``"auto"`` uses the in-memory solver when
+        the rows fit within ``max_memory_gb`` (else the machine's available
+        memory) and either the design has at least 512 covariates (where the
+        streamed solver's information matrices are costly: with about 1,000
+        indicator columns the in-memory solver was 10 to 70 times faster from
+        10,000 rows to a million) or the per-row state of the models fit at
+        once, 16 bytes per row and model, fits in the CPU's last-level cache
+        and in 12 MB (about 130,000 rows with 5-fold cross-validation).
+        Otherwise it streams. On narrow designs the solvers cross over at
+        about 150,000 to 300,000 rows on a laptop; near there, setting the
+        solver can be faster than ``"auto"``.
     **options
         Options for the stored rows: ``workdir``, ``storage``, ``dtype``,
         ``block_mb``, ``chunk_mb``, ``max_memory_gb``, ``verbose``; and
@@ -266,13 +305,14 @@ def _lasso(family):
             weights=None, weights_type: str = "aweights", n_folds: int = 5,
             fold_by: str | None = None, seed: int = 0, n_lambdas: int = 100,
             lambda_min_ratio: float | None = None, standardize: bool = True,
-            tol: float = 1e-7, rigorous_options: dict | None = None,
+            tol: float = 1e-7, rigorous_options: dict | None = None, solver: str = "auto",
             **options) -> PenalizedLogitResult:
         return _run(fml, data, l1_ratio=1.0, penalty=penalty, unpenalized=unpenalized,
                     weights=weights, weights_type=weights_type, n_folds=n_folds,
                     fold_by=fold_by, seed=seed, n_lambdas=n_lambdas,
                     lambda_min_ratio=lambda_min_ratio, standardize=standardize, tol=tol,
-                    rigorous_options=rigorous_options, options=options, family=family)
+                    rigorous_options=rigorous_options, options=options, family=family,
+                    solver=solver)
     d = _FAMILY_DOC[family]
     fit.__name__ = fit.__qualname__ = ("lasso_poisson_stream" if family == "poisson"
                                        else f"lasso_{family}_stream")
@@ -291,12 +331,13 @@ def _elastic_net(family):
             unpenalized=None, weights=None, weights_type: str = "aweights",
             n_folds: int = 5, fold_by: str | None = None, seed: int = 0,
             n_lambdas: int = 100, lambda_min_ratio: float | None = None,
-            standardize: bool = True, tol: float = 1e-7, **options) -> PenalizedLogitResult:
+            standardize: bool = True, tol: float = 1e-7, solver: str = "auto",
+            **options) -> PenalizedLogitResult:
         return _run(fml, data, l1_ratio=float(l1_ratio), penalty=penalty,
                     unpenalized=unpenalized, weights=weights, weights_type=weights_type,
                     n_folds=n_folds, fold_by=fold_by, seed=seed, n_lambdas=n_lambdas,
                     lambda_min_ratio=lambda_min_ratio, standardize=standardize, tol=tol,
-                    rigorous_options=None, options=options, family=family)
+                    rigorous_options=None, options=options, family=family, solver=solver)
     d = _FAMILY_DOC[family]
     fit.__name__ = fit.__qualname__ = ("elastic_net_poisson_stream" if family == "poisson"
                                        else f"elastic_net_{family}_stream")

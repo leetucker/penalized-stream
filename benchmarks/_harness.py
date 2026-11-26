@@ -434,6 +434,22 @@ def run_configs(script, out, model, n, path, configs, *, command=None, timeout=N
         upsert_csv(out, [row])
 
 
+def cpu_caches():
+    """The first CPU's data and unified caches as Linux reports them: level,
+    size and the logical CPUs that share each (empty elsewhere)."""
+    import glob
+    out = []
+    for d in sorted(glob.glob("/sys/devices/system/cpu/cpu0/cache/index*")):
+        try:
+            info = {k: Path(d, k).read_text().strip()
+                    for k in ("level", "type", "size", "shared_cpu_list")}
+        except OSError:
+            continue
+        if info["type"] != "Instruction":
+            out.append(info)
+    return out
+
+
 def machine_info():
     import importlib.metadata as md
 
@@ -461,6 +477,7 @@ def machine_info():
     except OSError:
         pass
     return {"cpu": cpu, "logical_cpus": os.cpu_count(), "memory_gb": mem_gb,
+            "caches": cpu_caches(),
             "platform": platform.platform(), "python": platform.python_version(),
             **{name: version(name) for name in
                ("penalized-stream", "hdfe-stream", "logit-stream", "scikit-learn", "glum",

@@ -399,6 +399,10 @@ def test_auto_solver(workdir, monkeypatch):
     # a model's per-row state larger than the cache: streamed
     monkeypatch.setattr(im, "last_level_cache_bytes", lambda: 1024)
     assert lasso_mlogit_stream(f"ym ~ {rhs}", df, **kw).diagnostics["solver"] == "streaming"
+    # a large cache does not lift the cap on the state
+    monkeypatch.setattr(im, "last_level_cache_bytes", lambda: 2 ** 30)
+    monkeypatch.setattr(im, "MAX_STATE_BYTES", 1024)
+    assert lasso_mlogit_stream(f"ym ~ {rhs}", df, **kw).diagnostics["solver"] == "streaming"
     assert lasso_ologit_stream(f"yo ~ {rhs}", df, **kw).diagnostics["solver"] == "streaming"
     with pytest.raises(ValueError, match="multinomial"):
         lasso_ologit_stream(f"yo ~ {rhs}", df, solver="in_memory", **kw)

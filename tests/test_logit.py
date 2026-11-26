@@ -14,6 +14,7 @@ from penalized_stream import elastic_net_logit_stream, etable, lasso_logit_strea
 from penalized_stream._folds import fold_of
 
 TIGHT = {"tol": 1e-14}
+SOLVERS = ["streaming", "in_memory"]
 
 
 def _logit_data(n=2000, k=15, seed=0, n_groups=0):
@@ -77,9 +78,11 @@ write.table(t(as.matrix(coef(g))), "B.csv", sep = ",", row.names = FALSE, col.na
     return B[:, 1:], B[:, 0], cvres
 
 
-def test_cv_path_matches_glmnet(run_r, workdir):
+@pytest.mark.parametrize("solver", SOLVERS)
+def test_cv_path_matches_glmnet(run_r, workdir, solver):
     df, rhs = _logit_data(seed=1)
-    fit = lasso_logit_stream(f"y ~ {rhs}", df, workdir=workdir, **TIGHT)
+    fit = lasso_logit_stream(f"y ~ {rhs}", df, workdir=workdir, solver=solver, **TIGHT)
+    assert fit.diagnostics["solver"] == solver
     foldid = fold_of(np.arange(len(df), dtype=np.uint64), 5, 0)
     B, a0, cv = _glmnet(run_r, workdir, df, 15, fit.lambdas, foldid=foldid)
     np.testing.assert_allclose(fit.coef_path, B, atol=1e-6)
@@ -87,14 +90,16 @@ def test_cv_path_matches_glmnet(run_r, workdir):
     np.testing.assert_allclose(fit.cv_mean, cv["cvm"], rtol=1e-7)
     np.testing.assert_allclose(fit.cv_se, cv["cvsd"], rtol=1e-6)
     assert fit.penalty_rule == "lambda_min"
-    # a pass or two per penalty, shared by the six models
-    assert fit.diagnostics["passes"] < 4 * len(fit.lambdas)
+    # streamed: a pass or two per penalty, shared by the six models; in
+    # memory: the setup's pass
+    assert fit.diagnostics["passes"] < (4 * len(fit.lambdas) if solver == "streaming" else 3)
 
 
-def test_fixed_effect_matches_glmnet_with_dummies(run_r, workdir):
+@pytest.mark.parametrize("solver", SOLVERS)
+def test_fixed_effect_matches_glmnet_with_dummies(run_r, workdir, solver):
     df, rhs = _logit_data(n=3000, seed=2, n_groups=12)
     fit = lasso_logit_stream(f"y ~ {rhs} | g", df, standardize=False, workdir=workdir,
-                             **TIGHT)
+                             solver=solver, **TIGHT)
     foldid = fold_of(np.arange(len(df), dtype=np.uint64), 5, 0)
     B, A, cv = _glmnet(run_r, workdir, df, 15, fit.lambdas, fe=True, foldid=foldid,
                        standardize=False)
@@ -104,15 +109,16 @@ def test_fixed_effect_matches_glmnet_with_dummies(run_r, workdir):
     assert fit.fixef().height == 12 and fit.n_levels == {"g": 12}
 
 
-def test_weights_and_elastic_net_match_glmnet(run_r, workdir):
+@pytest.mark.parametrize("solver", SOLVERS)
+def test_weights_and_elastic_net_match_glmnet(run_r, workdir, solver):
     df, rhs = _logit_data(seed=3)
     fit = lasso_logit_stream(f"y ~ {rhs}", df, weights="w", penalty="bic", workdir=workdir,
-                             **TIGHT)
+                             solver=solver, **TIGHT)
     B, a0, _ = _glmnet(run_r, workdir, df, 15, fit.lambdas, weights=True)
     np.testing.assert_allclose(fit.coef_path, B, atol=1e-6)
     np.testing.assert_allclose(fit.intercept_path, a0, atol=1e-6)
     en = elastic_net_logit_stream(f"y ~ {rhs}", df, l1_ratio=0.5, penalty="aic",
-                                  n_lambdas=30, workdir=workdir, **TIGHT)
+                                  n_lambdas=30, workdir=workdir, solver=solver, **TIGHT)
     B, a0, _ = _glmnet(run_r, workdir, df, 15, en.lambdas, alpha=0.5)
     np.testing.assert_allclose(en.coef_path, B, atol=1e-6)
     assert en.method == "Elastic net logit" and en.penalty_rule == "aic"
@@ -162,6 +168,25 @@ def test_behavior(workdir):
     with pytest.warns(UserWarning, match="never varies"):
         sep = lasso_logit_stream(f"y ~ {rhs} | g", df2, penalty="bic", workdir=workdir)
     assert sep.diagnostics["separation"]["levels"] == 1 and sep.n_levels == {"g": 29}
+
+
+def test_auto_solver(workdir, monkeypatch):
+    import penalized_stream._inmemory_glm as ig
+    df, rhs = _logit_data(n=500, seed=7)
+    kw = dict(penalty="aic", n_lambdas=5, workdir=workdir)
+    assert lasso_logit_stream(f"y ~ {rhs}", df, **kw).diagnostics["solver"] == "in_memory"
+    # the models' per-row state larger than the cache, or than the cap on it:
+    # streamed
+    monkeypatch.setattr(ig, "last_level_cache_bytes", lambda: 1024)
+    assert lasso_logit_stream(f"y ~ {rhs}", df, **kw).diagnostics["solver"] == "streaming"
+    monkeypatch.setattr(ig, "last_level_cache_bytes", lambda: 2 ** 30)
+    monkeypatch.setattr(ig, "MAX_STATE_BYTES", 1024)
+    assert lasso_logit_stream(f"y ~ {rhs}", df, **kw).diagnostics["solver"] == "streaming"
+    # unless the design is wide
+    monkeypatch.setattr(ig, "WIDE_COLUMNS", 10)
+    assert lasso_logit_stream(f"y ~ {rhs}", df, **kw).diagnostics["solver"] == "in_memory"
+    with pytest.raises(ValueError, match="solver must be"):
+        lasso_logit_stream(f"y ~ {rhs}", df, solver="fast", **kw)
 
 
 def test_errors(workdir):

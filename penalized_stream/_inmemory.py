@@ -765,6 +765,13 @@ class Rows:
 
 # the last-level cache assumed where the machine does not report one
 DEFAULT_CACHE_BYTES = 32 * 2 ** 20
+# the most per-row state the in-memory solver is chosen for, whatever cache the
+# machine reports: a server's large last-level cache is shared with the rest of
+# its socket, and its many threads speed the streamed solver, so there the
+# solvers cross over at a few megabytes of state (about 3 MB on a 16-vCPU Xeon
+# with 480 MB of L3), while on a laptop the crossover is near its cache's size
+# (about 10 MB of a 12 MB cache)
+MAX_STATE_BYTES = 6 * 2 ** 20
 
 
 def last_level_cache_bytes():
@@ -804,10 +811,16 @@ def last_level_cache_bytes():
 def fits_cache(ld):
     """Whether one model's per-row state (the working residual and the
     probabilities its curvature is at, rows x levels each) fits in the
-    last-level cache. Coordinate descent reads a row's state once for every
-    design column it is in, so past the cache every read goes to memory, and
-    the streamed solver, which reads the rows in order, is faster."""
-    return 2 * ld.n_obs * len(ld.levels) * 8 <= last_level_cache_bytes()
+    last-level cache, up to MAX_STATE_BYTES. Coordinate descent reads a row's
+    state once for every design column it is in, so past the cache every read
+    goes to memory, and the streamed solver, which reads the rows in order, is
+    faster."""
+    return state_bytes(ld) <= min(last_level_cache_bytes(), MAX_STATE_BYTES)
+
+
+def state_bytes(ld):
+    """One model's per-row state: 16 bytes per row and outcome level."""
+    return 2 * ld.n_obs * len(ld.levels) * 8
 
 
 def memory_gb(ld, n_models):

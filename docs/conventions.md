@@ -124,6 +124,26 @@ and gamma = 0.1 / log n. hdm's own default is c = 0.5 when `post = FALSE`.
 Selected coefficients are the lasso's; refit them with hdfe-stream's
 `feglm_stream` for post-lasso estimates.
 
+The logit, probit and Poisson model have the same two solvers as the
+multinomial logit (below). `solver="streaming"` reads the stored rows once
+per Newton step and forms each model's information matrix;
+`solver="in_memory"` holds the rows in memory and fits by coordinate descent
+over them. The in-memory solver is
+much faster on wide designs, where the information matrix of hundreds of
+indicator columns is costly to form and to solve: with about 1,000 columns it
+was 10 to 70 times faster at every size from 10,000 to a million rows. On
+narrow designs it is faster only on smaller samples: with 150 to 270
+columns and 5-fold cross-validation, the two cross over at about 150,000
+rows (a logit) to 300,000 (a Poisson model) on an 8-core laptop with a 12 MB
+cache. `solver="auto"`, the default, uses the in-memory solver when the rows
+fit in memory and either the design has at least 512 covariates or the
+models' per-row state (16 bytes per row and model, over the models fit at
+once) fits in both the CPU's last-level cache and 12 MB, about 130,000 rows
+with 5-fold cross-validation; otherwise it streams. Near the crossover,
+choosing the solver yourself can be faster than `"auto"`. At the default
+`tol=1e-7`, the in-memory solver's deviance is typically within about 5e-5
+of the exact path's, the streamed solver's within about 5e-6.
+
 ## The penalized multinomial logit
 
 `lasso_mlogit_stream` and `elastic_net_mlogit_stream`
@@ -176,12 +196,18 @@ level its training rows do not.
 Two solvers fit the same objective. `solver="streaming"` reads the stored
 rows once per Newton step and needs memory only for the information
 matrices. `solver="in_memory"` holds the rows in memory and fits by
-coordinate descent over them, as glmnet does: faster on samples small enough
-that each model's per-row state (16 bytes per row and outcome level) fits in
-the CPU's last-level cache, slower beyond that, where every pass over a
-column waits on memory. `solver="auto"`, the default, uses the in-memory
-solver when the rows fit in memory and that state fits in the cache, and
-otherwise streams. The two stop at the same `tol` by different tests, so
+coordinate descent over them, as glmnet does: faster on small samples, slower
+on large ones, where every pass over a column waits on memory.
+`solver="auto"`, the default, uses the in-memory solver when the rows fit in
+memory and each model's per-row state (16 bytes per row and outcome level)
+fits in both the CPU's last-level cache and 6 MB, about 100,000 rows of a
+four-level outcome; otherwise it streams. Where the two cross over depends on
+the machine. For the benchmarks' four-level class-of-worker model with 5-fold
+cross-validation, the crossover is about 150,000 rows on an 8-core laptop with
+a 12 MB cache and about 50,000 rows on a 16-vCPU server, whose much larger
+cache is shared with the rest of the processor. Between those sizes, choosing
+the solver yourself can be faster than `"auto"`: by about 10% on the server
+below 100,000 rows, and by up to 20% on the laptop above it. The two stop at the same `tol` by different tests, so
 their fits can differ by about the tolerance: at the default `tol=1e-7`, the
 streamed solver's deviance is typically within about 1e-5 of the exact
 path's, and the in-memory solver's within about 5e-5, close to glmnet's at

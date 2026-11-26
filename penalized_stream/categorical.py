@@ -420,12 +420,15 @@ _DOC = """
         matrices. ``"auto"`` uses the in-memory solver when the rows of the
         full-sample and cross-validation models fit within ``max_memory_gb``
         (else the machine's available memory) and each model's per-row
-        state, 16 bytes per row and outcome level, fits in the CPU's
-        last-level cache; otherwise it streams. Past the cache, coordinate
-        descent waits on memory for every row it reads and the streamed
-        solver is faster: on a laptop with a 12 MB cache, the switch comes
-        between 100,000 and 300,000 rows of a four-level outcome. The
-        ordered models use the streamed solver.
+        state, 16 bytes per row and outcome level, fits in both the CPU's
+        last-level cache and 6 MB (about 100,000 rows of a four-level
+        outcome); otherwise it streams. Past that, coordinate descent waits
+        on memory for the rows it reads, and the streamed solver is faster.
+        Where the solvers cross over depends on the machine: about 150,000
+        rows of a four-level outcome on an 8-core laptop with a 12 MB cache,
+        and about 50,000 on a 16-vCPU server. Near the crossover, setting the
+        solver can be faster than ``"auto"``. The ordered models use the
+        streamed solver.
     **options
         Options for the stored rows: ``workdir``, ``storage``, ``dtype``,
         ``block_mb``, ``chunk_mb``, ``max_memory_gb``, ``verbose``; and

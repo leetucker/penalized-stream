@@ -75,3 +75,9 @@ indicators has few nonzeros, and each pass forms its products from those
 alone, once for all the models. A path of 100 penalties takes about two to
 five passes per penalty, read from hdfe-stream's compact copy of the rows
 rather than from the source: that is the cost to plan for on large data.
+
+When the rows fit in memory, the in-memory solver replaces the passes and
+the information matrices with coordinate descent over the rows themselves,
+each update costing the nonzeros of one column. It is the faster solver on
+wide designs at any size, and on narrow designs up to a few hundred thousand
+rows ([conventions](conventions.md#the-penalized-logit)).

@@ -305,6 +305,21 @@ class _Path:
             todo = [m for m in todo if m not in done]
         return {m: outer[m] for m in ms}
 
+    def null_diagonals(self, cols):
+        """A pass at every model's null fit; the full-sample model's
+        profiled information's diagonal and its information's, for which
+        covariates have variation left after the effects."""
+        self.refresh(list(range(len(self.models))), cols)
+        mom0, i0 = self.cur[0]
+        C0, _ = mom0.profiled(i0)
+        return np.diag(C0), np.diag(mom0.information[i0])
+
+    def active_information(self, act):
+        """The full-sample model's profiled information on the covariates
+        `act` at its current point, and the information's columns."""
+        mm, ii = self.cur[0]
+        return mm.profiled(ii)[0], list(mm.columns)
+
     def violations(self, lam, E, m):
         """Covariates outside E whose gradient breaks the optimality
         conditions at zero."""
@@ -315,9 +330,111 @@ class _Path:
         return np.flatnonzero(out & self.usable & (g > lam * self.l1 * self.pf * (1 + 1e-6)))
 
 
+class _Point:
+    """What the path reads of a model's current point when the in-memory
+    solver has moved it: each split's log-likelihood and the gradient, as a
+    streamed pass's moments give them (one model)."""
+
+    def __init__(self, loglik, gradient):
+        self.loglik = loglik[None]
+        self.gradient = gradient[None]
+        self.columns = np.arange(len(gradient))
+
+
+class _InMemoryPath(_Path):
+    """The path's state with the rows held in memory (`_inmemory_glm`): each
+    penalty's solve and the gradients by coordinate descent over the rows;
+    the streamed passes only for the setup (the covariates with variation)
+    and the elastic net's degrees of freedom."""
+
+    def __init__(self, model, **kw):
+        from . import _inmemory_glm as ig
+        super().__init__(model, **kw)
+        self.ig = ig
+        self.rows = ig.GLMRows(self.ld)
+        self.family = ig.FAMILIES[self.ld.family]
+        self.has_fe = bool(model.fe)
+        # one tolerance for the outer and inner iterations, and more (cheap)
+        # iterations, as the multinomial's in-memory solver (see `_inmemory`)
+        self.inner_tol = self.tol
+        self.max_outer = 20 * self.max_outer
+        self.outer_total = 0
+        self.sweeps = 0
+
+    def _weights(self, m):
+        r = self.rows
+        w = r.w * self.models[m][r.split] * np.isfinite(self.a[m])[r.f]
+        return np.ascontiguousarray(w)
+
+    def _update(self, m):
+        r = self.rows
+        grad, ll = self.ig._glm_scores(
+            self.family, r.indptr, r.indices, r.values, r.y, self._weights(m), r.w, r.f,
+            r.split, self.ld.n_splits, np.ascontiguousarray(self.b[m]),
+            np.ascontiguousarray(self.a[m]))
+        self.cur[m] = (_Point(ll, grad), 0)
+
+    def refresh(self, ms, cols, information=True):
+        if information:
+            super().refresh(ms, cols, information=True)
+        else:
+            for m in ms:
+                self._update(m)
+
+    def null_diagonals(self, cols):
+        """As the streamed path's, from the rows in memory (no information
+        matrix): every model's gradient and log-likelihood, and the
+        full-sample model's diagonals."""
+        self.refresh(list(range(len(self.models))), cols, information=False)
+        r = self.rows
+        Hd, Cd = self.ig._null_diagonals(
+            self.family, r.indptr, r.indices, r.values, r.y, self._weights(0), r.f,
+            np.ascontiguousarray(self.b[0]), np.ascontiguousarray(self.a[0]),
+            max(self.ld.n_groups, 1))
+        return Cd, Hd
+
+    def active_information(self, act):
+        mom = self._pass([0], self.b[[0]], self.a[[0]], np.asarray(act, dtype=np.int64))
+        return mom.profiled(0)[0], list(mom.columns)
+
+    def solve(self, lam, E, ms):
+        import numba as nb
+        r = self.rows
+        cols = np.asarray(sorted(int(c) for c in E), dtype=np.int64)
+        pen = np.ascontiguousarray(self.usable & (self.pf > 0))
+        pf = np.ascontiguousarray(self.pf)
+
+        def one(m):
+            b, a = self.b[m].copy(), self.a[m].copy()
+            o, sw = self.ig._glm_solve(
+                self.family, r.indptr, r.indices, r.values, r.y, self._weights(m), r.f,
+                self.has_fe, b, a, pen, np.ascontiguousarray(self.sd[m]), pf, cols,
+                float(lam), self.l1, float(self.W[m]), self.tol, self.inner_tol,
+                self.max_outer)
+            self.b[m], self.a[m] = b, a
+            self._update(m)
+            return int(o), int(sw)
+
+        # the models (the full sample's and each fold's) are independent: one
+        # thread each (the kernels release the GIL)
+        n_workers = min(len(ms), max(1, nb.get_num_threads()))
+        if n_workers > 1:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(n_workers) as ex:
+                res = list(ex.map(one, ms))
+        else:
+            res = [one(m) for m in ms]
+        outer = {}
+        for m, (o, sw) in zip(ms, res, strict=True):
+            outer[m] = o
+            self.outer_total += o
+            self.sweeps += sw
+        return outer
+
+
 def fit_path(model: LogitModel, *, l1_ratio, penalty, n_lambdas, lambda_min_ratio,
              standardize, tol, loadings=None, cv=True, max_outer=50,
-             keep_effects_path=False) -> LogitPath:
+             keep_effects_path=False, solver="streaming") -> LogitPath:
     """The path (or the warm-start path to a given value), with
     cross-validation over the folds when `cv`, and information criteria."""
     from ._fit import penalty_factors
@@ -327,17 +444,15 @@ def fit_path(model: LogitModel, *, l1_ratio, penalty, n_lambdas, lambda_min_rati
     names = model.names
     k, G = len(names), ld.n_groups
     pf = penalty_factors(names, model.unpenalized, loadings)
-    st = _Path(model, pf=pf, l1_ratio=l1_ratio, standardize=standardize, tol=tol, cv=cv,
-               max_outer=max_outer)
+    engine = _InMemoryPath if solver == "in_memory" else _Path
+    st = engine(model, pf=pf, l1_ratio=l1_ratio, standardize=standardize, tol=tol, cv=cv,
+                max_outer=max_outer)
     M = len(st.models)
     allc = np.arange(k)
     # the null fits: the information of every covariate, once, for which have
     # variation left (after the fixed effect)
-    st.refresh(list(range(M)), allc)
-    mom0, i0 = st.cur[0]
-    C0, _ = mom0.profiled(i0)
-    Hd = np.diag(mom0.information[i0])
-    usable = (np.diag(C0) > 1e-9 * np.maximum(Hd, 1e-300)) & (Hd > 0) & st.sd_ok
+    Cd, Hd = st.null_diagonals(allc)
+    usable = (Cd > 1e-9 * np.maximum(Hd, 1e-300)) & (Hd > 0) & st.sd_ok
     st.usable = usable
     dropped = [nm for nm, ok in zip(names, usable, strict=True) if not ok]
     st.pf = np.where(usable, st.pf, 0.0)
@@ -422,9 +537,7 @@ def fit_path(model: LogitModel, *, l1_ratio, penalty, n_lambdas, lambda_min_rati
         if l1_ratio >= 1.0 or not len(act):
             df[li] = len(act)
         else:
-            mm, ii = st.cur[0]
-            Cp, _ = mm.profiled(ii)
-            cl = list(mm.columns)
+            Cp, cl = st.active_information(act)
             pos = [cl.index(j) for j in act]
             s = st.sd[0, act]
             Ca = Cp[np.ix_(pos, pos)] / np.outer(s, s) / st.W[0]
@@ -455,4 +568,6 @@ def fit_path(model: LogitModel, *, l1_ratio, penalty, n_lambdas, lambda_min_rati
                      criteria=crit, dropped=dropped, effects_path=eff, scale=st.sd[0],
                      timings={"solve_seconds": round(time.perf_counter() - t0, 4),
                               "passes": st.passes, "outer_steps": steps,
-                              "models": M})
+                              "models": M, "solver": solver,
+                              **({"inner_sweeps": st.sweeps} if solver == "in_memory"
+                                 else {})})

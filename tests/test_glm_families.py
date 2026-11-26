@@ -15,6 +15,7 @@ from penalized_stream import elastic_net_poisson_stream, lasso_poisson_stream, l
 from penalized_stream._folds import fold_of
 
 TIGHT = {"tol": 1e-14}
+SOLVERS = ["streaming", "in_memory"]
 
 
 def _data(family, n=2000, k=12, seed=0, n_groups=0):
@@ -78,9 +79,11 @@ write.table(t(as.matrix(coef(g))), "B.csv", sep = ",", row.names = FALSE, col.na
     return B[:, 1:], B[:, 0], cvres
 
 
-def test_poisson_cv_path_matches_glmnet(run_r, workdir):
+@pytest.mark.parametrize("solver", SOLVERS)
+def test_poisson_cv_path_matches_glmnet(run_r, workdir, solver):
     df, rhs = _data("poisson", seed=1)
-    fit = lasso_poisson_stream(f"y ~ {rhs}", df, n_lambdas=40, workdir=workdir, **TIGHT)
+    fit = lasso_poisson_stream(f"y ~ {rhs}", df, n_lambdas=40, workdir=workdir,
+                               solver=solver, **TIGHT)
     foldid = fold_of(np.arange(len(df), dtype=np.uint64), 5, 0)
     B, a0, cv = _glmnet_poisson(run_r, workdir, df, 12, fit.lambdas, foldid=foldid)
     np.testing.assert_allclose(fit.coef_path, B, atol=1e-6)
@@ -93,25 +96,27 @@ def test_poisson_cv_path_matches_glmnet(run_r, workdir):
     np.testing.assert_allclose(pred["mean"].to_numpy(), np.exp(pred["xb"].to_numpy()))
 
 
-def test_poisson_fixed_effect_and_elastic_net_match_glmnet(run_r, workdir):
+@pytest.mark.parametrize("solver", SOLVERS)
+def test_poisson_fixed_effect_and_elastic_net_match_glmnet(run_r, workdir, solver):
     df, rhs = _data("poisson", n=3000, seed=2, n_groups=10)
     fit = lasso_poisson_stream(f"y ~ {rhs} | g", df, standardize=False, n_lambdas=30,
-                               workdir=workdir, **TIGHT)
+                               workdir=workdir, solver=solver, **TIGHT)
     B, A, _ = _glmnet_poisson(run_r, workdir, df, 12, fit.lambdas, fe=True,
                               standardize=False)
     np.testing.assert_allclose(fit.coef_path, B, atol=1e-6)
     np.testing.assert_allclose(fit.effects, A[fit.index], atol=1e-6)
     en = elastic_net_poisson_stream(f"y ~ {rhs}", df, l1_ratio=0.5, n_lambdas=30,
-                                    workdir=workdir, **TIGHT)
+                                    workdir=workdir, solver=solver, **TIGHT)
     B, a0, _ = _glmnet_poisson(run_r, workdir, df, 12, en.lambdas, alpha=0.5)
     np.testing.assert_allclose(en.coef_path, B, atol=1e-6)
 
 
+@pytest.mark.parametrize("solver", SOLVERS)
 @pytest.mark.parametrize("fe", [False, True])
-def test_probit_without_penalty_is_the_probit(fe, workdir):
+def test_probit_without_penalty_is_the_probit(fe, workdir, solver):
     df, rhs = _data("probit", seed=3, n_groups=8 if fe else 0)
     fml = f"y ~ {rhs}" + (" | g" if fe else "")
-    fit = lasso_probit_stream(fml, df, penalty=0.0, workdir=workdir, **TIGHT)
+    fit = lasso_probit_stream(fml, df, penalty=0.0, workdir=workdir, solver=solver, **TIGHT)
     ref = feglm_stream(fml, df, "probit", verbose=False, iwls_tol=1e-14, iwls_maxiter=100)
     b = dict(zip(ref.coefnames, ref.beta, strict=True))
     np.testing.assert_allclose(fit.coef_path[-1], [b[nm] for nm in fit.coefnames],
@@ -124,15 +129,16 @@ def test_probit_without_penalty_is_the_probit(fe, workdir):
                                special.ndtr(pred["xb"].to_numpy()), rtol=1e-12)
 
 
+@pytest.mark.parametrize("solver", SOLVERS)
 @pytest.mark.parametrize("family", ["probit", "poisson"])
-def test_optimality_at_the_chosen_penalty(family, workdir):
+def test_optimality_at_the_chosen_penalty(family, workdir, solver):
     """The lasso's conditions at the chosen penalty, from the gradient of a
     pass at the fit: |g_j| / W = lambda s_j for a selected covariate (with the
     sign of its coefficient), at most lambda s_j otherwise, and zero for the
     intercept."""
     df, rhs = _data(family, seed=4)
     fn = lasso_probit_stream if family == "probit" else lasso_poisson_stream
-    fit = fn(f"y ~ {rhs}", df, penalty="cv", workdir=workdir, **TIGHT)
+    fit = fn(f"y ~ {rhs}", df, penalty="cv", workdir=workdir, solver=solver, **TIGHT)
     ld = glm_design(f"y ~ {rhs}", df, family=family, workdir=workdir)
     i = fit.index
     b = fit.coef_path[i]
