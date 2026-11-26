@@ -15,7 +15,7 @@ are a random sample of n. Every predictor is a set of indicators.
 | Wage | a lasso of the log hourly wage on about 2,000 indicators (every predictor, the job's included), the penalty by 5-fold cross-validation over 100 penalties; and the same with the 2,462 PUMAs absorbed | scikit-learn's `LassoCV` on a sparse design; R's glmnet (`cv.glmnet`, sparse) and biglasso (`cv.biglasso`, file-backed) |
 | Gender gap | post-double-selection for the effect of `female` on the log hourly wage, the same predictors as candidate controls, the plug-in penalty; and with the PUMAs absorbed | R's hdm (`rlassoEffect`) |
 | Employment | a lasso logit of employment on 153 indicators, 5-fold cross-validation over 100 penalties | scikit-learn's `LogisticRegressionCV` (L1, saga, sparse); R's glmnet (`cv.glmnet`, binomial, sparse) |
-| Class of worker | a lasso multinomial logit of the class of worker (private for-profit, private nonprofit, government, self-employed) of the 5,871,734 workers with a wage, on 16 predictors of a person, 5-fold cross-validation over 100 penalties; with the grouped penalty; and with the PUMAs absorbed | scikit-learn's `LogisticRegressionCV` (L1, saga, multinomial, sparse); R's glmnet (`cv.glmnet`, multinomial, ungrouped and grouped, sparse) |
+| Class of worker | a lasso multinomial logit of the class of worker (private for-profit, private nonprofit, government, self-employed) of the 5,871,734 workers with a wage, on 16 predictors of a person, 5-fold cross-validation over 100 penalties, by the streamed and the in-memory solver; with the grouped penalty; and with the PUMAs absorbed | scikit-learn's `LogisticRegressionCV` (L1, saga, multinomial, sparse); R's glmnet (`cv.glmnet`, multinomial, ungrouped and grouped, sparse) |
 | Educational attainment | a lasso ordered logit of educational attainment (less than high school, high school, some college, bachelor's, graduate degree) on 18 predictors of a person, 5-fold cross-validation over 100 penalties; and with the PUMAs absorbed | R's ordinalNet (`ordinalNetTune`, the parallel cumulative logit) |
 
 Each configuration runs in its own process, from a Parquet file of the n
@@ -24,6 +24,22 @@ that needs the data in memory reads the file first); the memory is the
 process's peak resident memory. A configuration that runs out of memory or
 exceeds an hour is not run at larger sizes. The scripts are in the
 repository's `benchmarks/` folder.
+
+## Tolerances and accuracy
+
+The multinomial and ordered fits use a convergence tolerance of 1e-7 in
+penalized-stream and the same value for glmnet's `thresh`, which tests the
+same thing. glmnet and ordinalNet fit all 100 penalties, without ending the
+path early. ordinalNet's tolerances test something different and keep their
+defaults.
+
+The same tolerance does not give the same accuracy, because each solver
+stops when its own test is met. To show what each fit reaches, every library
+fits the path on all the rows at the same 100 penalties with the benchmark's
+settings, and its deviance is compared with a fit converged to 1e-12.
+
+*Placeholder: the table from `benchmarks/results/accuracy.csv` (the largest
+and median relative deviance difference, by model and library).*
 
 ## Machine
 

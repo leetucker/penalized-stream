@@ -18,6 +18,17 @@
 # and spec$path, spec$outcome, spec$factors (the predictors, every one a
 # categorical whose lowest level is the reference, as in C(x)), spec$check
 # (the coefficients to report), spec$threads.
+#
+# For the multinomial and ordered models, spec$tol is the convergence
+# tolerance: glmnet's thresh (the same test as penalized-stream's tol, the
+# largest coefficient change squared and weighted by its curvature), with
+# its early end of the path off (fdev = 0) so that it fits every penalty, as
+# penalized-stream does; ordinalNet's tolerances are a different test (the
+# relative change in the objective) and keep their defaults, with its early
+# end of the path off (stopThresh = 0). With spec$lambda (the penalties) the
+# fit is the path on all the rows at those penalties, without
+# cross-validation, and the result has each penalty's deviance (for
+# benchmarks/accuracy.py).
 
 spec <- jsonlite::fromJSON(commandArgs(TRUE)[1], simplifyVector = TRUE)
 
@@ -73,6 +84,8 @@ check_coefs <- function(b) {
 extra <- list()
 iterations <- NA
 disk_mb <- 0
+tol <- if (is.null(spec$tol)) 1e-7 else spec$tol
+lam <- spec$lambda
 if (spec$fit == "glmnet" && spec$family == "multinomial") {
   # the multinomial lasso, ungrouped or (spec$grouped) grouped
   suppressPackageStartupMessages(library(glmnet))
@@ -80,14 +93,22 @@ if (spec$fit == "glmnet" && spec$family == "multinomial") {
   yf <- factor(y)
   t_read <- now() - t0
   t0 <- now()
-  fit <- cv.glmnet(X, yf, family = "multinomial", nfolds = spec$nfolds, nlambda = 100,
-                   lambda.min.ratio = 1e-4, standardize = TRUE,
-                   type.multinomial = if (isTRUE(spec$grouped)) "grouped" else "ungrouped")
-  t_fit <- now() - t0
-  b <- coef(fit, s = "lambda.min")
-  extra$lambda_min <- fit$lambda.min
-  extra$selected <- sum(sapply(b, function(m) sum(as.matrix(m)[-1, 1] != 0)))
-  extra$cv_error <- min(fit$cvm)
+  glmnet.control(fdev = 0)
+  args <- list(X, yf, family = "multinomial", standardize = TRUE, thresh = tol, maxit = 1e7,
+               type.multinomial = if (isTRUE(spec$grouped)) "grouped" else "ungrouped")
+  if (!is.null(lam)) {
+    fit <- do.call(glmnet, c(args, list(lambda = lam)))
+    t_fit <- now() - t0
+    extra$deviance <- as.numeric(deviance(fit))
+  } else {
+    fit <- do.call(cv.glmnet, c(args, list(nfolds = spec$nfolds, nlambda = 100,
+                                           lambda.min.ratio = 1e-4)))
+    t_fit <- now() - t0
+    b <- coef(fit, s = "lambda.min")
+    extra$lambda_min <- fit$lambda.min
+    extra$selected <- sum(sapply(b, function(m) sum(as.matrix(m)[-1, 1] != 0)))
+    extra$cv_error <- min(fit$cvm)
+  }
   coefs <- list()
   k <- ncol(X)
 } else if (spec$fit == "glmnet") {
@@ -111,19 +132,27 @@ if (spec$fit == "glmnet" && spec$family == "multinomial") {
   yf <- factor(y, ordered = TRUE)
   t_read <- now() - t0
   t0 <- now()
-  # ordinalNetTune: the fit on all the rows and on each fold's training rows, the
-  # same penalties (cv.glmnet's work; ordinalNetCV nests a second cross-validation)
-  fit <- ordinalNetTune(X, yf, nFolds = spec$nfolds, nLambda = 100, lambdaMinRatio = 1e-4,
-                        family = "cumulative", link = "logit", parallelTerms = TRUE,
-                        nonparallelTerms = FALSE, standardize = TRUE, printProgress = FALSE,
-                        warn = FALSE)
-  t_fit <- now() - t0
-  held <- rowSums(fit$loglik)                 # each penalty's held-out log-likelihood
-  best <- which.max(held)
-  b <- coef(fit$fit, whichLambda = best)
-  extra$lambda_min <- fit$lambdaVals[best]
-  extra$selected <- sum(b[-(seq_len(length(levels(yf)) - 1))] != 0)
-  extra$cv_error <- -2 * held[best] / n
+  if (!is.null(lam)) {
+    fit <- ordinalNet(X, yf, lambdaVals = lam, family = "cumulative", link = "logit",
+                      parallelTerms = TRUE, nonparallelTerms = FALSE, standardize = TRUE,
+                      stopThresh = 0, printIter = FALSE, warn = FALSE)
+    t_fit <- now() - t0
+    extra$deviance <- -2 * as.numeric(fit$loglik)
+  } else {
+    # ordinalNetTune: the fit on all the rows and on each fold's training rows, the
+    # same penalties (cv.glmnet's work; ordinalNetCV nests a second cross-validation)
+    fit <- ordinalNetTune(X, yf, nFolds = spec$nfolds, nLambda = 100, lambdaMinRatio = 1e-4,
+                          family = "cumulative", link = "logit", parallelTerms = TRUE,
+                          nonparallelTerms = FALSE, standardize = TRUE, stopThresh = 0,
+                          printProgress = FALSE, warn = FALSE)
+    t_fit <- now() - t0
+    held <- rowSums(fit$loglik)                 # each penalty's held-out log-likelihood
+    best <- which.max(held)
+    b <- coef(fit$fit, whichLambda = best)
+    extra$lambda_min <- fit$lambdaVals[best]
+    extra$selected <- sum(b[-(seq_len(length(levels(yf)) - 1))] != 0)
+    extra$cv_error <- -2 * held[best] / n
+  }
   coefs <- list()
   k <- ncol(X)
 } else if (spec$fit == "biglasso") {

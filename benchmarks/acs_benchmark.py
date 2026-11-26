@@ -35,17 +35,22 @@ level the reference), as they are codes. The models:
                 100 penalties
 
 plus, for penalized-stream only, the wage and gap models with the 2,462 PUMAs
-absorbed as a fixed effect (a richer model). The comparisons:
+absorbed as a fixed effect (a richer model). penalized-stream's multinomial
+and ordered fits use the streamed solver, and the class model also the
+in-memory one (solver="in_memory"), both at tol = TOL. The comparisons:
 
     scikit-learn  LassoCV and LogisticRegressionCV (L1, saga; multinomial for
                   the class model) on a sparse design (CSC), the columns
                   scaled to unit variance as penalized-stream and glmnet
                   standardize them, all CPUs for the folds (n_jobs=-1)
-    glmnet (R)    cv.glmnet on a sparse design (Matrix), its defaults
-                  otherwise (one thread); for the class model ungrouped and
-                  grouped
+    glmnet (R)    cv.glmnet on a sparse design (Matrix), one thread; its
+                  defaults, except for the class model (ungrouped and
+                  grouped): thresh = TOL, penalized-stream's tolerance (the
+                  same test), and every penalty fitted (fdev = 0, no early
+                  end of the path)
     ordinalNet (R) ordinalNetTune, the parallel cumulative logit, on a dense
-                  design
+                  design; its tolerances (a different test) at their
+                  defaults, every penalty fitted (stopThresh = 0)
     biglasso (R)  cv.biglasso on a file-backed design (bigmemory), every CPU
     hdm (R)       rlassoEffect, post-double-selection, on a dense design
 
@@ -133,6 +138,7 @@ CONFIGS = {
     },
     "class": {
         "penalized-stream": "ps",
+        "penalized-stream (in memory)": "ps-mem",
         "penalized-stream (PUMA fixed effects)": "ps-fe",
         "penalized-stream (grouped)": "ps-grouped",
         "scikit-learn (LogisticRegressionCV, saga, sparse)": "sk",
@@ -150,6 +156,10 @@ R_FITS = {"r-glmnet": "glmnet", "r-glmnet-grouped": "glmnet", "r-biglasso": "big
 OTHER_MODEL = {"ps-fe", "ps-grouped", "r-glmnet-grouped"}
 REFERENCE = {"*": "penalized-stream", "penalized-stream (PUMA fixed effects)": None,
              "penalized-stream (grouped)": None, "glmnet (R, sparse, grouped)": None}
+# the multinomial and ordered fits' convergence tolerance, for penalized-stream
+# and for glmnet (its thresh, the same test); see accuracy.py for what each
+# library's fit reaches with it
+TOL = 1e-7
 # the last two: every worker (the wage models), everyone (employment); a size
 # above a model's population is that population, and is run once
 DEFAULT_SIZES = [10_000, 30_000, 100_000, 300_000, 1_000_000, 3_000_000, 5_885_502,
@@ -259,11 +269,15 @@ def run_penalized(model, lib, path, workdir):
                  "cv_error": float(np.min(fit.cv_mean))}
     else:
         fml = f"{OUTCOME[model]} ~ {rhs(FACTORS[model])}{fe}"
+        # the streamed solver, or (ps-mem) the in-memory one, named rather than
+        # left to solver="auto", which chooses by the machine's memory
+        solver = "in_memory" if lib == "ps-mem" else "streaming"
         if model == "class":
             fit = ps.lasso_mlogit_stream(fml, str(path), levels=CLASS_LEVELS,
-                                         grouped=lib == "ps-grouped", **opts)
+                                         grouped=lib == "ps-grouped", tol=TOL,
+                                         solver=solver, **opts)
         else:
-            fit = ps.lasso_ologit_stream(fml, str(path), **opts)
+            fit = ps.lasso_ologit_stream(fml, str(path), tol=TOL, solver=solver, **opts)
         coefs = {}
         extra = {"selected": len(fit.selected()), "lambda_min": float(fit.lambda_min),
                  "cv_error": float(np.min(fit.cv_mean))}
@@ -338,7 +352,7 @@ def r_command(model, path):
                   "schooling": "cumulative"}.get(model, "gaussian")
         spec = dict(fit=R_FITS[lib], path=path, outcome=OUTCOME[model],
                     factors=FACTORS[model], nfolds=5, workdir=workdir, family=family,
-                    grouped=lib.endswith("-grouped"), check=CHECK.get(model, []))
+                    grouped=lib.endswith("-grouped"), check=CHECK.get(model, []), tol=TOL)
         if model == "gap":
             spec["treatment"] = "female"
         cmd = external_command("R", **spec)
