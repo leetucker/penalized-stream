@@ -133,6 +133,7 @@ CONFIGS = {
     },
     "employment": {
         "penalized-stream": "ps",
+        "penalized-stream (in memory)": "ps-mem",
         "scikit-learn (LogisticRegressionCV, saga, sparse)": "sk",
         "glmnet (R, sparse)": "r-glmnet",
     },
@@ -262,8 +263,12 @@ def run_penalized(model, lib, path, workdir):
         extra = {"selected": len(fit.double_selection.union),
                  "female_se": float(fit.se[fit.coefnames.index("female")])}
     elif model == "employment":
+        # the streamed solver, or (ps-mem) the in-memory one, named rather than
+        # left to solver="auto"
         fit = ps.lasso_logit_stream(f"employed ~ {rhs(FACTORS[model])}", str(path),
-                                    penalty="cv", **opts)
+                                    penalty="cv",
+                                    solver="in_memory" if lib == "ps-mem" else "streaming",
+                                    **opts)
         coefs = {}
         extra = {"selected": len(fit.selected()), "lambda_min": float(fit.lambda_min),
                  "cv_error": float(np.min(fit.cv_mean))}
