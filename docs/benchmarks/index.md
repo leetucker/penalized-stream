@@ -202,7 +202,7 @@ predictors of a person, 5-fold cross-validation over 100 penalties:
 | 300,000 | 99 s, 1.2 GB | 161 s, 1.2 GB | 295 s, 12.8 GB | 1,048 s, 0.7 GB |
 | 1,000,000 | 323 s, 1.6 GB | 651 s, 2.6 GB | 1,200 s, 40.9 GB | 4,213 s, 1.5 GB |
 | 3,000,000 | 1,042 s, 1.8 GB | 2,640 s, 5.9 GB | out of memory | 13,101 s, 4.0 GB |
-| 5,871,734 | 2,104 s, 1.8 GB | [^pending] | | [^pending] |
+| 5,871,734 | 2,104 s, 1.8 GB | 6,040 s, 9.9 GB | | [^pending] |
 
 With the grouped penalty (a predictor's indicators enter or leave every
 class's equation together), and with the 2,462 PUMAs absorbed:
