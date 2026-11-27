@@ -32,6 +32,9 @@ def run_r():
         pytest.skip("R is not available (see r_config.example.toml)")
 
     def run(script: str, workdir: Path):
+        # R reads a backslash in a string as an escape: give it Windows paths
+        # with forward slashes
+        script = script.replace(str(workdir), Path(workdir).as_posix())
         path = Path(workdir) / "reference.R"
         path.write_text(script)
         out = subprocess.run([*command, str(path)], capture_output=True, text=True,

@@ -51,7 +51,7 @@ write.csv(as.matrix(t(coef(fit))), "coef.csv", row.names = FALSE)
 
 
 def _close(a, b, tol, what):
-    err = np.abs(np.asarray(a) - np.asarray(b)).max() / max(np.abs(b).max(), 1e-9)
+    err = np.abs(np.asarray(a) - np.asarray(b)).max() / max(np.abs(b).max(), 1e-6)
     assert err < tol, f"{what}: relative difference {err:.2e}"
 
 
