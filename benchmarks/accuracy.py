@@ -120,7 +120,9 @@ def main(argv=None):
                     dev, t = got
                 L = min(len(dev), len(ref))
                 err = np.abs(dev[:L] - ref[:L]) / ref[:L]
-                row = dict(model=model, n=n, configuration=label, tol=TOL, penalties=L,
+                # ordinalNet's tolerances test something else and keep their defaults
+                tol = "default" if how == "ordinalnet" else TOL
+                row = dict(model=model, n=n, configuration=label, tol=tol, penalties=L,
                            t_path=round(t, 3), max_rel_deviance_error=float(err.max()),
                            median_rel_deviance_error=float(np.median(err)))
                 rows.append(row)

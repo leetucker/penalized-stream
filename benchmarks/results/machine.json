@@ -1,0 +1,44 @@
+{
+ "cpu": "Intel(R) Xeon(R) 6975P-C",
+ "logical_cpus": 16,
+ "memory_gb": 61.8,
+ "platform": "Linux-7.0.0-1018-aws-x86_64-with-glibc2.39",
+ "python": "3.14.8",
+ "penalized-stream": "0.1.0.dev0",
+ "hdfe-stream": "0.13.2",
+ "logit-stream": "0.7.0",
+ "scikit-learn": "1.9.1",
+ "glum": null,
+ "polars": "2.1.0",
+ "numpy": "2.5.5",
+ "numba": "0.68.1",
+ "scipy": "1.18.1",
+ "pandas": "3.1.1",
+ "r:R": "4.5.3",
+ "r:glmnet": "5.0",
+ "r:biglasso": "1.6.1",
+ "r:hdm": "0.3.2",
+ "r:arrow": "25.0.1",
+ "measured": "2026-11-25",
+ "ec2": {
+  "run": "2026-11-25T0553Z_m8id.4xlarge_spot_employment-v0.13.2",
+  "instance_type": "m8id.4xlarge",
+  "market": "spot",
+  "region": "us-east-1",
+  "az": "us-east-1c",
+  "memory_max": "96% of memory (systemd MemoryMax)",
+  "data_disk": "local NVMe (/dev/nvme1n1)"
+ },
+ "code": {
+  "penalized-stream": {
+   "commit": "f9a94860378cb54780a2ca89e9ef10c183ada904",
+   "describe": "f9a9486-dirty",
+   "dirty": true
+  },
+  "from PyPI": {
+   "hdfe-stream": "0.13.2",
+   "logit-stream": "0.7.0",
+   "stream-limits": "0.3.0"
+  }
+ }
+}

@@ -1,0 +1,6 @@
+model,n,configuration,tol,penalties,t_path,max_rel_deviance_error,median_rel_deviance_error
+class,100000,penalized-stream (streaming),1e-07,100,11.893,8.322844376136606e-06,3.832109791765735e-06
+class,100000,penalized-stream (in memory),1e-07,100,31.952,1.5874043510898813e-05,3.1127991160680513e-06
+class,100000,glmnet (R),1e-07,100,9.389,9.695117476175654e-05,4.2541636167362094e-05
+schooling,100000,penalized-stream (streaming),1e-07,100,6.292,4.603981969001579e-06,2.327068203241418e-07
+schooling,100000,ordinalNet (R),default,100,1129.723,7.221656905754665e-06,2.406422529659466e-08
