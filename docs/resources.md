@@ -2,7 +2,7 @@
 
 ## Memory
 
-The rows are never all in memory. What a fit holds is:
+Least squares never holds all the rows in memory. What a fit holds is:
 
 - **the cross-products**: one matrix of the predictors' products per fold
   (K + 1 matrices for K-fold cross-validation), 8 × p² bytes each for p
@@ -15,9 +15,18 @@ The rows are never all in memory. What a fit holds is:
   [hdfe-stream's resources page](https://leetucker.github.io/hdfe-stream/resources.html)).
 
 So memory grows with the square of the number of predictors, and with the
-number of folds, but not with the number of rows. The penalized logit holds
-one information matrix per cross-validation model, for the predictors that
-can be active at the current penalty.
+number of folds, but not with the number of rows.
+
+The penalized logit, probit, Poisson, multinomial and ordered models have two
+solvers. The streamed one reads a compact copy of the rows from disk at each
+Newton step and holds one information matrix per cross-validation model, for
+the predictors that can be active at the current penalty. The in-memory one
+(the logit, probit, Poisson and multinomial logit) holds the rows' nonzeros
+and a few numbers per row for each model, and forms no matrix of the
+predictors' products. `solver="auto"` uses the in-memory one only when that
+fits the memory budget (`max_memory_gb=`, else the memory available); on the
+benchmarks' 8 million people it took 7 GB for the employment logit, where the
+streamed solver took 3.2 GB.
 
 Pass `max_memory_gb=` and `memory_reserve=` to plan the pass with other
 limits than those stream-limits detects; `batch_rows=` sets the batch

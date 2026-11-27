@@ -103,7 +103,9 @@ penalized.
   and Wei (hdm's `rlassologit`). Each Newton step is one read of the data,
   shared by every cross-validation model, from each row's nonzeros when the
   design is indicators: a path of 100 penalties reads the data about 300 times
-  (from hdfe-stream's compact copy of it, not the source). glmnet's
+  (from hdfe-stream's compact copy of it, not the source). When the rows fit in
+  memory, `solver="in_memory"` fits by coordinate descent on them instead;
+  `solver="auto"` chooses it up to 200,000 rows or for a wide design. glmnet's
   coefficients and cross-validation curves (the logit and Poisson; glmnet has
   no probit).
 - **The penalized multinomial logit and ordered logit and probit**
@@ -118,7 +120,9 @@ penalized.
   ungrouped penalty or, with `grouped=True`, its grouped one (a covariate in
   or out for every level at once). The ordered model is ordinalNet's parallel cumulative logit or
   probit, with unpenalized cutpoints. Each Newton step is one read of
-  logit-stream's stored rows, shared by every cross-validation model.
+  logit-stream's stored rows, shared by every cross-validation model; the
+  multinomial logit can instead fit on the rows in memory
+  (`solver="in_memory"`, which `solver="auto"` chooses for smaller data).
   They need logit-stream (`pip install penalized-stream[logit]`).
 - **Post-double-selection for a binary outcome**
   (`double_selection_logit_stream`; Belloni, Chernozhukov and Wei 2016): a
@@ -145,21 +149,28 @@ copies of it.
 **It is also fast when the data do fit.** The penalty path and the
 cross-validation never touch the rows again after the pass: a path of 100
 penalties over 5 folds takes a fraction of a second, whatever the number of
-rows. On simulated data with 1 to 5 million rows and 50 to 500 covariates the
-cross-validated lasso was several to many times faster than scikit-learn's
-`LassoCV` and R's `cv.glmnet`, and selected the same covariates.
+rows. The penalized logit, probit, Poisson and multinomial logit have a
+second solver that works on the rows in memory, which `solver="auto"` uses
+on smaller or wide designs. On the
+[benchmarks](https://leetucker.github.io/penalized-stream/benchmarks/index.html),
+five models fitted to the American Community Survey from 10,000 rows to
+8 million, penalized-stream was the fastest library on every model from about
+100,000 rows up: 33 times faster than glmnet on the cross-validated lasso at
+3 million rows, 7 times on the lasso logit at 8 million (in 3.2 GB against
+36 GB), and 110 to 400 times faster than ordinalNet on the ordered logit.
 
 **Use something else for:**
 
-- **More covariates than rows**, or more than about 20,000 covariates: the
-  cross-products grow with the square of the width, and a solver that works on
-  the rows (glmnet, scikit-learn, skglm) is the right tool.
+- **More covariates than rows**, or, for least squares and for a logit,
+  probit or Poisson whose rows do not fit in memory, more than about 20,000
+  covariates: the cross-products grow with the square of the width, and a
+  solver that works on the rows (glmnet, scikit-learn, skglm) is the right
+  tool.
+- **Small data, when seconds matter**: at 10,000 rows glmnet is as fast or a
+  little faster, and uses less memory.
 - **A penalized logit, probit, Poisson, multinomial or ordered regression
   with several fixed effects**: not yet available (they take no fixed effect
   or one); use glmnet, glum or scikit-learn.
-- **A penalized logit, multinomial or ordered model on data that fit in
-  memory, when speed matters most**: it reads the data a couple of times per
-  penalty, where glmnet works on the rows in memory.
 - **ordinalNet's semi-parallel and nonparallel ordered models**: not
   available.
 - **Machine learning beyond linear models** (forests, boosting, neural nets).
