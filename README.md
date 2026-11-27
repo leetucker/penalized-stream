@@ -181,7 +181,7 @@ lassopack's.
 pip install penalized-stream
 ```
 
-Python 3.10 or later. It installs hdfe-stream (0.13.0 or later), Polars,
+Python 3.10 or later. It installs hdfe-stream (0.13.3 or later), Polars,
 NumPy, SciPy and numba. Plots need matplotlib (`pip install penalized-stream[plot]`),
 and the multinomial and ordered models logit-stream, 0.8.0 or later
 (`pip install penalized-stream[logit]`).

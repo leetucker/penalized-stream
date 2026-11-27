@@ -42,7 +42,7 @@ from .reporting import etable
 from .results import PenalizedResult
 from .stability import StabilityResult, stability_selection_stream
 
-__version__ = "0.1.0.dev0"
+__version__ = "0.1.0"
 
 __all__ = [
     "DebiasedLassoResult",

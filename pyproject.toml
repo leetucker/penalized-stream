@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "penalized-stream"
-version = "0.1.0.dev0"
+version = "0.1.0"
 description = "Lasso, ridge and elastic net with absorbed fixed effects on data larger than memory, with cross-validation from one pass and post-double-selection inference"
 readme = "README.md"
 license = "MIT"
@@ -30,8 +30,9 @@ dependencies = [
     # formula compilation, the fixed-effect partialling and the result base classes
     # (hdfe_stream.core's stable names); 0.12.0: core.crossprod; 0.12.1: its
     # memory with designs of thousands of columns
-    # with the penalized GLMs' stored rows and Newton passes (hdfe_stream.core.newton)
-    "hdfe-stream[formula]>=0.13.2",
+    # with the penalized GLMs' stored rows and Newton passes (hdfe_stream.core.newton);
+    # 0.13.3: its collinearity check at any scale
+    "hdfe-stream[formula]>=0.13.3",
     "stream-limits>=0.3.0",
     "polars>=1.37,!=1.41.*",    # 1.41 panics in streaming joins of wide frames
     "numpy>=2.0",
