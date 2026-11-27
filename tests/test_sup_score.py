@@ -65,7 +65,7 @@ def test_statistic_and_bound_set_match_a_direct_computation(workdir, vcov, fe, w
     df, controls, zs = _iv_data(n=2500, seed=11, n_groups=30)
     df = df.with_columns(w=pl.Series(np.random.default_rng(3).uniform(0.5, 2.0, len(df))))
     fe_part = " | g" if fe else ""
-    fit = double_selection_iv_stream(f"y ~ 1 + [d ~ {zs}]{fe_part}", df, controls=controls,
+    fit = double_selection_iv_stream(f"y ~ 1{fe_part} | d ~ {zs}", df, controls=controls,
                                      vcov=vcov, weights=weights, sup_score=True,
                                      workdir=workdir, verbose=False)
     test = fit.double_selection.sup_score
@@ -99,10 +99,10 @@ def test_statistic_and_bound_set_match_a_direct_computation(workdir, vcov, fe, w
 def test_bootstrap_matches_the_multiplier_bootstrap(workdir, vcov):
     df, controls, zs = _iv_data(n=2500, m=6, seed=12, n_groups=60)
     fe_part = " | g"
-    base = double_selection_iv_stream(f"y ~ 1 + [d ~ {zs}]{fe_part}", df, controls=controls,
+    base = double_selection_iv_stream(f"y ~ 1{fe_part} | d ~ {zs}", df, controls=controls,
                                       vcov=vcov, workdir=workdir, verbose=False)
     null = base.coef()["d"] + 2.0 * float(base.se[base.coefnames.index("d")])
-    fit = double_selection_iv_stream(f"y ~ 1 + [d ~ {zs}]{fe_part}", df, controls=controls,
+    fit = double_selection_iv_stream(f"y ~ 1{fe_part} | d ~ {zs}", df, controls=controls,
                                      vcov=vcov, sup_score=True,
                                      sup_score_options={"method": "bootstrap", "null": null,
                                                         "draws": 4000, "seed": 1},
@@ -138,7 +138,7 @@ def test_valid_with_irrelevant_instruments(workdir):
     df, controls, zs = _iv_data(n=3000, seed=13)
     rng = np.random.default_rng(13)
     df = df.with_columns([pl.Series(f"z{j}", rng.standard_normal(len(df))) for j in range(3)])
-    fit = double_selection_iv_stream(f"y ~ 1 + [d ~ {zs}]", df, controls=controls,
+    fit = double_selection_iv_stream(f"y ~ 1 | d ~ {zs}", df, controls=controls,
                                      sup_score=True, sup_score_options={"null": 0.5},
                                      workdir=workdir, verbose=False)
     test = fit.double_selection.sup_score
@@ -147,7 +147,7 @@ def test_valid_with_irrelevant_instruments(workdir):
     ends = [v for iv in test.confidence_set for v in iv]
     assert np.isinf(ends).any()
     assert any(lo <= 0.5 <= hi for lo, hi in test.confidence_set)
-    boot = double_selection_iv_stream(f"y ~ 1 + [d ~ {zs}]", df, controls=controls,
+    boot = double_selection_iv_stream(f"y ~ 1 | d ~ {zs}", df, controls=controls,
                                       sup_score=True,
                                       sup_score_options={"method": "bootstrap", "null": 0.5,
                                                          "grid": (-5.0, 5.0, 41)},
@@ -159,7 +159,7 @@ def test_valid_with_irrelevant_instruments(workdir):
 
 def test_select_instruments_and_partialling_out(workdir):
     df, controls, zs = _iv_data(n=2500, m=30, seed=14)
-    fit = double_selection_iv_stream(f"y ~ 1 + [d ~ {zs}]", df, controls=controls,
+    fit = double_selection_iv_stream(f"y ~ 1 | d ~ {zs}", df, controls=controls,
                                      select_instruments=True, method="partialling_out",
                                      sup_score=True, workdir=workdir, verbose=False)
     test = fit.double_selection.sup_score
@@ -172,7 +172,7 @@ def test_select_instruments_and_partialling_out(workdir):
 
 def test_options(workdir):
     df, controls, zs = _iv_data(n=500, seed=15)
-    fml = f"y ~ 1 + [d ~ {zs}]"
+    fml = f"y ~ 1 | d ~ {zs}"
     plain = double_selection_iv_stream(fml, df, controls=controls, workdir=workdir,
                                        verbose=False)
     assert plain.double_selection.sup_score is None

@@ -9,7 +9,7 @@ import pytest
 
 from penalized_stream import double_selection_iv_stream, double_selection_stream
 
-from .conftest import demean
+from .conftest import BRACKETED_IV, demean
 
 
 def _iv_data(n=3000, k=40, m=3, seed=0, n_groups=0):
@@ -93,7 +93,7 @@ def _check_final(fit, workdir):
 @pytest.mark.parametrize("seed", [0, 1])
 def test_few_instruments_match_hdm_select_x(run_r, workdir, seed):
     df, controls, zs = _iv_data(seed=seed)
-    fit = double_selection_iv_stream(f"y ~ 1 + [d ~ {zs}]", df, controls=controls,
+    fit = double_selection_iv_stream(f"y ~ 1 | d ~ {zs}", df, controls=controls,
                                      workdir=workdir, verbose=False)
     _save(workdir, df, 40, 3)
     run_r(_READ.format(workdir=workdir, k1=39, m1=2) + """
@@ -105,7 +105,7 @@ U <- colnames(X)[I_y | I_d | I_z0 | I_z1 | I_z2]
 tsls(U, colnames(Z), FALSE)
 write.csv(data.frame(est = r$coefficients[[1]], se = r$se[[1]]), "hdm.csv", row.names = FALSE)
 """, workdir)
-    po = double_selection_iv_stream(f"y ~ 1 + [d ~ {zs}]", df, controls=controls,
+    po = double_selection_iv_stream(f"y ~ 1 | d ~ {zs}", df, controls=controls,
                                     method="partialling_out", vcov="iid",
                                     workdir=workdir, verbose=False)
     _check_hdm(po, workdir)
@@ -123,7 +123,7 @@ write.csv(data.frame(est = r$coefficients[[1]], se = r$se[[1]]), "hdm.csv", row.
 
 def test_many_instruments_match_hdm_rlasso_iv(run_r, workdir):
     df, controls, zs = _iv_data(m=50, seed=2)
-    fit = double_selection_iv_stream(f"y ~ 1 + [d ~ {zs}]", df, controls=controls,
+    fit = double_selection_iv_stream(f"y ~ 1 | d ~ {zs}", df, controls=controls,
                                      select_instruments=True, workdir=workdir,
                                      verbose=False)
     _save(workdir, df, 40, 50)
@@ -145,7 +145,7 @@ U <- colnames(X)[I_y | I_d | I_fit | colnames(X) %in% xfs]
 tsls(U, used, FALSE)
 write.csv(data.frame(est = r$coefficients[[1]], se = r$se[[1]]), "hdm.csv", row.names = FALSE)
 """, workdir)
-    po = double_selection_iv_stream(f"y ~ 1 + [d ~ {zs}]", df, controls=controls,
+    po = double_selection_iv_stream(f"y ~ 1 | d ~ {zs}", df, controls=controls,
                                     select_instruments=True, method="partialling_out",
                                     workdir=workdir, verbose=False)
     _check_hdm(po, workdir)
@@ -163,7 +163,7 @@ write.csv(data.frame(est = r$coefficients[[1]], se = r$se[[1]]), "hdm.csv", row.
 
 def test_fixed_effect_matches_hdm_on_demeaned_data(run_r, workdir):
     df, controls, zs = _iv_data(n=4000, seed=3, n_groups=60)
-    fit = double_selection_iv_stream(f"y ~ 1 + [d ~ {zs}] | g", df, controls=controls,
+    fit = double_selection_iv_stream(f"y ~ 1 | g | d ~ {zs}", df, controls=controls,
                                      workdir=workdir, verbose=False)
     _save(workdir, df, 40, 3, fe="g")
     run_r(_READ.format(workdir=workdir, k1=39, m1=2) + """
@@ -176,12 +176,27 @@ write.csv(data.frame(est = r$coefficients[[1]], se = r$se[[1]]), "hdm.csv", row.
 """, workdir)
     assert fit.double_selection.union == _read(workdir, "U")
     _check_final(fit, workdir)
-    po = double_selection_iv_stream(f"y ~ 1 + [d ~ {zs}] | g", df, controls=controls,
+    po = double_selection_iv_stream(f"y ~ 1 | g | d ~ {zs}", df, controls=controls,
                                     method="partialling_out", workdir=workdir,
                                     verbose=False)
     ref = np.genfromtxt(workdir / "hdm.csv", delimiter=",", names=True)
     assert po.coef()["d"] == pytest.approx(float(ref["est"]), rel=1e-8)
     assert po.coefnames == ["d"]
+
+
+def test_bracketed_syntax(workdir):
+    """pyfixest 0.70's `y ~ x + [d ~ z] | fe` is the same model as `y ~ x | fe | d ~ z`."""
+    if not BRACKETED_IV:
+        pytest.skip("the bracketed IV syntax needs pyfixest 0.70 or later")
+    df, controls, zs = _iv_data(n=3000, seed=4)
+    df = df.with_columns(g=pl.Series(np.arange(len(df)) % 7))
+    fits = [double_selection_iv_stream(fml, df, controls=controls, penalty="bic",
+                                       workdir=workdir, verbose=False)
+            for fml in (f"y ~ 1 + [d ~ {zs}] | g", f"y ~ 1 | g | d ~ {zs}")]
+    assert fits[0].double_selection.union == fits[1].double_selection.union
+    a, b = (fit.coef() for fit in fits)
+    assert list(a) == list(b)
+    np.testing.assert_allclose(list(a.values()), list(b.values()), rtol=1e-12)
 
 
 def test_groups(workdir):
@@ -194,7 +209,7 @@ def test_groups(workdir):
     rhs = controls + " + C(region)"
     for fit in (double_selection_stream("y ~ d", df, controls=rhs, groups="factors",
                                         penalty="cv", workdir=workdir, verbose=False),
-                double_selection_iv_stream(f"y ~ 1 + [d ~ {zs}]", df, controls=rhs,
+                double_selection_iv_stream(f"y ~ 1 | d ~ {zs}", df, controls=rhs,
                                            groups="factors", penalty="bic",
                                            workdir=workdir, verbose=False)):
         levels = [c for c in fit.double_selection.controls if c.startswith("C(region)")]
@@ -205,14 +220,14 @@ def test_groups(workdir):
         double_selection_stream("y ~ d", df, controls=rhs, groups="factors",
                                 workdir=workdir)
     with pytest.raises(ValueError, match="not a control"):
-        double_selection_iv_stream(f"y ~ 1 + [d ~ {zs}]", df, controls=controls,
+        double_selection_iv_stream(f"y ~ 1 | d ~ {zs}", df, controls=controls,
                                    groups={"a": ["z0", "x1"]}, penalty="bic",
                                    workdir=workdir)
 
 
 def test_behavior_and_errors(workdir):
     df, controls, zs = _iv_data(n=3000, seed=5, n_groups=40)
-    fit = double_selection_iv_stream(f"y ~ x3 + [d ~ {zs}] | g", df,
+    fit = double_selection_iv_stream(f"y ~ x3 | g | d ~ {zs}", df,
                                      controls=controls.replace("x3 + ", ""),
                                      unpenalized="x1", vcov={"CRV1": "g"},
                                      workdir=workdir, verbose=False)
@@ -222,7 +237,7 @@ def test_behavior_and_errors(workdir):
     lo, hi = fit.confint().select(pl.exclude(pl.String)).row(fit.coefnames.index("d"))
     assert lo < 0.5 < hi
     assert "instruments: z0, z1, z2" in ds.summary_text()
-    po = double_selection_iv_stream(f"y ~ x3 + [d ~ {zs}] | g", df,
+    po = double_selection_iv_stream(f"y ~ x3 | g | d ~ {zs}", df,
                                     controls=controls.replace("x3 + ", ""), unpenalized="x1",
                                     vcov={"CRV1": "g"}, method="partialling_out",
                                     workdir=workdir, verbose=False)
@@ -230,23 +245,27 @@ def test_behavior_and_errors(workdir):
     assert lo < 0.5 < hi
     assert abs(po.coef()["d"] - fit.coef()["d"]) < 0.05
     with pytest.raises(ValueError, match="method must be"):
-        double_selection_iv_stream(f"y ~ 1 + [d ~ {zs}]", df, controls=controls,
+        double_selection_iv_stream(f"y ~ 1 | d ~ {zs}", df, controls=controls,
                                    method="chs", workdir=workdir)
     with pytest.raises(ValueError, match="double_selection_stream"):
         double_selection_iv_stream("y ~ d", df, controls=controls, workdir=workdir)
     with pytest.raises(ValueError, match="both controls and instruments"):
-        double_selection_iv_stream(f"y ~ 1 + [d ~ {zs}]", df, controls=controls + " + z0",
+        double_selection_iv_stream(f"y ~ 1 | d ~ {zs}", df, controls=controls + " + z0",
                                    workdir=workdir)
-    # instruments that are factors, and their interactions, as written
-    q = np.random.default_rng(6).integers(0, 4, len(df))
-    fac = df.with_columns(q=pl.Series(q), d=pl.col("d") + 0.8 * pl.Series(q == 2) * 1.0)
-    ff = double_selection_iv_stream("y ~ 1 + [d ~ C(q) + C(q):x0]", fac, controls=controls,
-                                    workdir=workdir, verbose=False)
-    assert ff.double_selection.instruments[:3] == ["C(q)[T.1]", "C(q)[T.2]", "C(q)[T.3]"]
-    assert ff.is_iv and "d" in ff.coefnames
+    # instruments that are factors, and their interactions, as written (with
+    # pyfixest 0.60, hdfe-stream 0.13.3 reads the `:` of `y ~ 1 | d ~ C(q):x0` as a
+    # fixed-effect interaction, so this needs the bracketed syntax)
+    if BRACKETED_IV:
+        q = np.random.default_rng(6).integers(0, 4, len(df))
+        fac = df.with_columns(q=pl.Series(q), d=pl.col("d") + 0.8 * pl.Series(q == 2) * 1.0)
+        ff = double_selection_iv_stream("y ~ 1 + [d ~ C(q) + C(q):x0]", fac,
+                                        controls=controls, workdir=workdir, verbose=False)
+        assert ff.double_selection.instruments[:3] == ["C(q)[T.1]", "C(q)[T.2]",
+                                                       "C(q)[T.3]"]
+        assert ff.is_iv and "d" in ff.coefnames
     weak = df.with_columns([pl.Series(f"z{j}", np.random.default_rng(j).standard_normal(
         len(df))) for j in range(3)])
     with pytest.raises(ValueError, match="selected no instrument"):
-        double_selection_iv_stream(f"y ~ 1 + [d ~ {zs}]", weak, controls=controls,
+        double_selection_iv_stream(f"y ~ 1 | d ~ {zs}", weak, controls=controls,
                                    select_instruments=True, workdir=workdir,
                                    verbose=False)

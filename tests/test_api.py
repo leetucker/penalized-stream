@@ -144,7 +144,7 @@ def test_input_errors(panel, workdir, kwargs, match):
 def test_formula_errors(panel, workdir):
     df, rhs = panel
     with pytest.raises(ValueError, match="instrumental"):
-        lasso_stream("y ~ x1 + [x0 ~ x2] | g", df, workdir=workdir, verbose=False)
+        lasso_stream("y ~ x1 | g | x0 ~ x2", df, workdir=workdir, verbose=False)
     with pytest.raises(ValueError, match="rigorous"):
         lasso_stream(f"y ~ {rhs}", df, cluster="g", workdir=workdir, verbose=False)
     with pytest.raises(TypeError, match="unknown options"):

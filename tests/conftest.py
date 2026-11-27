@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -11,6 +12,16 @@ import polars as pl
 import pytest
 
 from .r_config import r_environment, rscript_command
+
+
+def _pyfixest_version():
+    import pyfixest
+    return tuple(int(v) for v in pyfixest.__version__.split(".")[:2])
+
+
+# pyfixest 0.70 reads the bracketed IV syntax `y ~ x + [d ~ z] | fe`; Python 3.10
+# installs 0.60, which reads only `y ~ x | fe | d ~ z`
+BRACKETED_IV = _pyfixest_version() >= (0, 70)
 
 
 @pytest.fixture(scope="session")
@@ -26,6 +37,9 @@ def run_r():
         out = subprocess.run([*command, str(path)], capture_output=True, text=True,
                              env=r_environment())
         if out.returncode != 0:
+            missing = re.search(r"there is no package called .(\w+).", out.stderr)
+            if missing:
+                pytest.skip(f"R has no {missing.group(1)} package")
             raise RuntimeError(f"R failed:\n{out.stderr[-3000:]}")
         return out.stdout
 
