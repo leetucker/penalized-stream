@@ -1,11 +1,5 @@
 # Benchmarks
 
-```{note}
-The class-of-worker and educational-attainment benchmarks are being measured
-on EC2; their sections, and the accuracy table, are placeholders until the
-results are in.
-```
-
 The benchmarks fit five models to the American Community Survey's
 2019-2023 Public Use Microdata Sample, the people aged 25 to 64 (7,994,026,
 of whom 5,885,502 have a wage), in a random order, so that the first n rows
@@ -66,8 +60,9 @@ class-of-worker and educational-attainment models, each benchmark process
 limited to 96% of the memory. The versions were penalized-stream 0.1.0,
 hdfe-stream 0.13.2, logit-stream 0.7.0 (0.8.0 for the multinomial and
 ordered models), scikit-learn 1.9.1, and R 4.5.3 with glmnet 5.0, biglasso
-1.6.1 and hdm 0.3.2 (`benchmarks/results/machine.json` and
-`wage-gap_machine.json` have the full list).
+1.6.1, hdm 0.3.2 and ordinalNet 2.14 (`benchmarks/results/machine.json`,
+`wage-gap_machine.json`, `class_machine.json` and `schooling_machine.json`
+have the full list).
 
 ## Lasso with cross-validation: the wage model
 
@@ -187,19 +182,123 @@ model up to 200,000 rows and the streamed one beyond.
 
 ## Lasso multinomial logit: class of worker
 
-*Placeholder: the figure (`docs/figures/acs_class.light.svg`) and the table
-of time and peak memory by size and library.*
+A lasso multinomial logit of the class of worker (four classes) on 16
+predictors of a person, 5-fold cross-validation over 100 penalties:
+
+```{image} ../figures/acs_class.light.svg
+:class: only-light benchmark
+:alt: Class-of-worker lasso multinomial logit: wall time and peak memory against the number of workers, one line per library, log-log
+```
+```{image} ../figures/acs_class.dark.svg
+:class: only-dark benchmark
+:alt: Class-of-worker lasso multinomial logit: wall time and peak memory against the number of workers, one line per library, log-log
+```
+
+| rows | penalized-stream (streamed) | penalized-stream (in memory) | glmnet | scikit-learn |
+|---|---|---|---|---|
+| 10,000 | 9.8 s, 0.6 GB | 5.2 s, 0.6 GB | 7.7 s, 0.7 GB | 69 s, 0.3 GB |
+| 30,000 | 17 s, 0.8 GB | 12 s, 0.8 GB | 20 s, 1.7 GB | 146 s, 0.3 GB |
+| 100,000 | 39 s, 1.0 GB | 44 s, 1.0 GB | 78 s, 4.5 GB | 381 s, 0.4 GB |
+| 300,000 | 99 s, 1.2 GB | 161 s, 1.2 GB | 295 s, 12.8 GB | 1,048 s, 0.7 GB |
+| 1,000,000 | 323 s, 1.6 GB | 651 s, 2.6 GB | 1,200 s, 40.9 GB | 4,213 s, 1.5 GB |
+| 3,000,000 | 1,042 s, 1.8 GB | 2,640 s, 5.9 GB | out of memory | 13,101 s, 4.0 GB |
+| 5,871,734 | 2,104 s, 1.8 GB | [^pending] | | [^pending] |
+
+With the grouped penalty (a predictor's indicators enter or leave every
+class's equation together), and with the 2,462 PUMAs absorbed:
+
+| rows | penalized-stream (grouped) | glmnet (grouped) | penalized-stream (PUMA fixed effects) |
+|---|---|---|---|
+| 10,000 | 36 s, 0.6 GB | 30 s, 0.7 GB | 49 s, 1.5 GB |
+| 30,000 | 39 s, 0.8 GB | 79 s, 1.7 GB | 63 s, 1.4 GB |
+| 100,000 | 64 s, 0.9 GB | 395 s, 4.5 GB | 117 s, 1.4 GB |
+| 300,000 | 121 s, 1.2 GB | 1,731 s, 12.7 GB | 253 s, 1.5 GB |
+| 1,000,000 | 343 s, 1.5 GB | 6,152 s, 40.9 GB | 706 s, 1.5 GB |
+| 3,000,000 | 937 s, 1.7 GB | over 6 hours | 1,981 s, 1.6 GB |
+| 5,871,734 | [^pending] | | [^pending] |
+
+[^pending]: Still being measured on EC2 when this page was written.
+
+The figure's "penalized-stream" line is the streamed solver. `solver="auto"`
+uses the in-memory solver for this model up to about 98,000 rows, while one
+model's per-row state fits in the processor's cache, and the streamed one
+beyond.
+
+- On all 5.9 million workers, penalized-stream's streamed solver took 35
+  minutes and 1.8 GB. glmnet ran out of 64 GB at 3 million workers, and its
+  grouped fit did not finish within 6 hours; scikit-learn took 3.6 hours at
+  3 million.
+- The in-memory solver is the fastest library at 10,000 and 30,000 workers.
+  From 100,000 up the streamed solver is the fastest, 2 to 4 times faster
+  than glmnet and 10 to 13 times faster than scikit-learn, with a fraction of
+  glmnet's memory.
+- The grouped penalty costs penalized-stream little beyond the ungrouped
+  fit at large sizes (937 s against 1,042 s at 3 million); glmnet's grouped
+  fit is 5 times slower than its ungrouped one, and 18 times slower than
+  penalized-stream's at 1 million.
+- Where both ran, penalized-stream's and glmnet's cross-validated deviances
+  agree to within 0.1%.
 
 ## Lasso ordered logit: educational attainment
 
-*Placeholder: the figure (`docs/figures/acs_schooling.light.svg`) and the
-table of time and peak memory by size and library.*
+A lasso ordered logit of educational attainment (five levels) on 18
+predictors of a person, 5-fold cross-validation over 100 penalties, and the
+same model with the 2,462 PUMAs absorbed:
+
+```{image} ../figures/acs_schooling.light.svg
+:class: only-light benchmark
+:alt: Educational attainment lasso ordered logit: wall time and peak memory against the number of people, one line per library, log-log
+```
+```{image} ../figures/acs_schooling.dark.svg
+:class: only-dark benchmark
+:alt: Educational attainment lasso ordered logit: wall time and peak memory against the number of people, one line per library, log-log
+```
+
+| rows | penalized-stream | penalized-stream (PUMA fixed effects) | ordinalNet |
+|---|---|---|---|
+| 10,000 | 3.9 s, 0.6 GB | 15 s, 0.6 GB | 428 s, 0.7 GB |
+| 30,000 | 6.2 s, 0.7 GB | 45 s, 0.7 GB | 1,460 s, 1.3 GB |
+| 100,000 | 14 s, 1.0 GB | 81 s, 0.9 GB | 4,732 s, 3.4 GB |
+| 300,000 | 37 s, 1.1 GB | 216 s, 1.2 GB | 14,694 s, 8.3 GB |
+| 1,000,000 | 117 s, 1.6 GB | 601 s, 1.5 GB | over 6 hours |
+| 3,000,000 | 350 s, 1.8 GB | 1,960 s, 1.6 GB | not run |
+| 5,885,502 | 670 s, 1.9 GB | 3,809 s, 1.7 GB | not run |
+| 7,994,026 | 918 s, 1.8 GB | 5,097 s, 1.5 GB | not run |
+
+- On all 8 million people, penalized-stream took 15 minutes and 1.8 GB, and
+  with the PUMAs absorbed 85 minutes and 1.5 GB. Its memory barely grows with
+  the rows.
+- Where both ran, penalized-stream was 110 to 400 times faster than
+  ordinalNet, and the gap widens with the rows. ordinalNet took 4.1 hours at
+  300,000 people and did not finish within 6 hours at 1 million, so it was not
+  run on more.
+- The two select about the same covariates (71 against 73 at 10,000, 102
+  against 101 at 300,000), and their cross-validated deviances agree to 0.1%
+  or better.
 
 ## What the results show
 
-*Placeholder: where penalized-stream is faster or lighter, where the other
-libraries win (small data; the penalized logit on data that fit in memory),
-and the sizes at which each library ran out of memory or time.*
+- **Large data.** On every model, penalized-stream is the fastest library
+  from about 100,000 rows up, and it fitted every model on all the rows: 2.6
+  minutes for the wage lasso on 5.9 million workers, 8.5
+  minutes for the employment logit on 8 million people, 35 minutes for the
+  multinomial logit and 15 for the ordered logit. Its memory stays under
+  9 GB however many rows there are, because it streams the data rather than
+  holding it.
+- **Where the others ran out.** glmnet did not finish the wage lasso on 5.9
+  million workers within an hour, and ran out of 64 GB on the multinomial
+  logit at 3 million. biglasso and scikit-learn's `LassoCV` passed an hour at
+  1 million, hdm ran out of 32 GB at 300,000 workers, and ordinalNet passed
+  6 hours at 1 million.
+- **Where the others win.** On small data the differences are seconds:
+  glmnet is faster on the wage lasso at 10,000 workers (3.6 s against 4.9 s),
+  and its grouped multinomial at 10,000 (30 s against 36 s). The in-memory
+  libraries also use less memory at small sizes; penalized-stream's wage
+  lasso reserves its memory budget for forming the cross-products even when
+  the data are small.
+- **Absorbed fixed effects** (the 2,462 PUMAs) are something none of the
+  other libraries offer. They cost penalized-stream from almost nothing (the
+  wage lasso) to about 6 times the fit without them (the ordered logit).
 
 ## Reproducing
 
